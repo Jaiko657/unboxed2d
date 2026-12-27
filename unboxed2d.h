@@ -46,7 +46,7 @@
 extern "C" {
 #endif
 
-#define UB_VERSION "0.1.0"
+#define UB_VERSION "0.2.0"
 
 #ifndef UB_API
 #define UB_API
@@ -195,6 +195,9 @@ typedef struct ub_bodies {
 	ub_stream gravity_scale; /* float. Default 1 */
 	ub_stream drag;          /* float. Slows movement, per second */
 	ub_stream spin_drag;     /* float */
+	ub_stream step_up;       /* float. While it stands on something, walls and
+	                            still bodies up to this high do not stop it. It
+	                            climbs them. Up is against gravity. Default 0 */
 } ub_bodies;
 
 /* An extra shape on a body, for bodies made of several. */
@@ -367,14 +370,18 @@ typedef enum ub_status {
 	UB_OK = 0,
 	UB_NEED_MEMORY,  /* nothing was changed. Grow to bytes_needed, keeping the
 	                    contents, and call again */
-	UB_BAD_INPUT     /* nothing was changed. See problem and bad_body */
+	UB_BAD_INPUT     /* the scene makes no sense, such as a dt of 0. Nothing was
+	                    changed. See problem */
 } ub_status;
 
 typedef struct ub_result {
 	ub_status status;
 	size_t bytes_needed;     /* what this step used, or needs */
-	const char *problem;     /* in words, if UB_BAD_INPUT */
-	uint64_t bad_body;
+	const char *problem;     /* in words. NULL if all is well */
+	int skipped_bodies;      /* left out and not changed, because a value was not
+	                            a number, a shape was broken or an id was taken.
+	                            The rest carry on, and status is still UB_OK */
+	uint64_t bad_body;       /* the first of them. problem says what is wrong */
 	/* In your memory block, until the next call. */
 	ub_contact *contacts;
 	int contact_count;

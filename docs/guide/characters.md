@@ -23,6 +23,19 @@ if ( jump && on_ground ) me->vel.y = 8;
 me->flags = UB_FIXED_ROTATION | UB_NEVER_SLEEP | ( down ? UB_DROP : 0 );
 ```
 
+### Small ledges
+
+A box stops dead at a ledge one pixel high. Say how high it may step, in your units, and it climbs instead without losing speed.
+
+```c
+static float step_up = 0.3f;
+scene.bodies.step_up = UB_ALL( &step_up ); /* or a stream, one for each body */
+```
+
+It works on the level, static bodies and platforms, while the character is standing on something. A wall built from small tiles is still a wall, and it does not step up where there is no room.
+
+### On the ground?
+
 Find out whether it is on the ground from the [contacts](./contacts#whose-contact-is-it).
 
 ## Without a simulation
@@ -42,4 +55,4 @@ int on_ground = 0;
 for ( int i = 0; i < moved.hit_count; ++i ) on_ground |= moved.hits[i].normal.y > 0.7f;
 ```
 
-To drop through a rope, pass a filter with `drop` set. To collide with bodies as well as the level, chain two spaces with [`next`](./queries#rays-through-several-spaces) and put the character itself in `ignore`.
+`step_up` is part of the simulation, so `ub_slide` does not use it. To drop through a rope, pass a filter with `drop` set. To collide with bodies as well as the level, chain two spaces with [`next`](./queries#rays-through-several-spaces) and put the character itself in `ignore`.

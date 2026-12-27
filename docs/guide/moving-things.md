@@ -56,4 +56,4 @@ A body that moves a good part of its own size in one step is stopped at the firs
 
 ## Sleep
 
-Things that have been still for half a second go to sleep, along with whatever they touch, and are not written to. They wake when you change them, when something awake touches them, or when what they lean on goes away. `scene.no_sleep` turns this off.
+Things that have been still for half a second go to sleep, along with whatever they touch, and are not written to. They wake when you change them, when something awake touches them, or when what they lean on goes away. Editing a tile wakes only the things it affects. `scene.no_sleep` turns this off.

@@ -43,4 +43,12 @@ Use two blocks. There are no globals, so they can run on two threads.
 
 ## Bad input
 
-A position that is not a number, a shape with no size or two bodies with the same name give `UB_BAD_INPUT`. `problem` says what is wrong in words, `bad_body` says who, and nothing has been changed.
+One bad body does not stop the rest. If it has a value that is not a number, a broken shape or an id that is already taken, it is left out of the step and not written to. The result still says `UB_OK`. `skipped_bodies` counts them, `bad_body` names the first and `problem` says what is wrong in words. Check them while developing:
+
+```c
+static double memory[32 * 1024];
+r = ub_step( memory, sizeof memory, &scene, dt );
+if ( r.problem ) printf( "body %u: %s\n", UB_ID_INDEX( r.bad_body ), r.problem );
+```
+
+A scene that makes no sense, such as a `dt` of 0 or no position stream, gives `UB_BAD_INPUT` and nothing is changed.

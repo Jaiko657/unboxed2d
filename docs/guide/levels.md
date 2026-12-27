@@ -13,7 +13,7 @@ scene.level_shapes = walls;
 scene.level_shape_count = 2;
 ```
 
-That array is indexed again every step, so you can change it at any time. For a big level that rarely changes, build a space once and pass that instead.
+That array is indexed again every step, so you can change it at any time. Sleeping bodies only wake if the ground they rest on, or the space they are in, is different. For a big level that rarely changes, build a space once and pass that instead.
 
 ```c
 size_t bytes = ub_space_bytes( wall_count );
