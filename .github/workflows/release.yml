@@ -3,12 +3,15 @@ name: Release
 on:
   push:
     tags: ['v*']
+  # Or press "Run workflow" on main: it tags the version in unboxed2d.h.
+  workflow_dispatch:
 
 permissions:
   contents: read
 
 jobs:
   test:
+    if: github.ref_type == 'tag' || github.ref == 'refs/heads/main'
     uses: ./.github/workflows/ci.yml
 
   release:
@@ -19,8 +22,12 @@ jobs:
     steps:
       - uses: actions/checkout@v7
       - name: Pack the files to copy
-        run: tools/package.sh "$GITHUB_REF_NAME"
+        run: |
+          if [ "$GITHUB_REF_TYPE" = tag ]; then tag=$GITHUB_REF_NAME
+          else tag=v$(sed -n 's/^#define UB_VERSION "\(.*\)"/\1/p' unboxed2d.h); fi
+          echo "tag=$tag" >> "$GITHUB_ENV"
+          tools/package.sh "$tag"
       - name: Publish
         env:
           GH_TOKEN: ${{ github.token }}
-        run: gh release create "$GITHUB_REF_NAME" build/release/*.zip --title "Unboxed2D $GITHUB_REF_NAME" --notes-file build/release/notes.md
+        run: gh release create "$tag" --target "$GITHUB_SHA" build/release/*.zip --title "Unboxed2D $tag" --notes-file build/release/notes.md

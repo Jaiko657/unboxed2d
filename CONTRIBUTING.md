@@ -24,6 +24,6 @@ The API reference is generated from the comments in `unboxed2d.h`, so change it 
 
 1. On `develop`, set `UB_VERSION` in `unboxed2d.h` and add a section to `CHANGELOG.md`.
 2. Open a pull request from `develop` into `main` and merge it with a merge commit.
-3. Tag `main`: `git tag v0.2.0 && git push origin v0.2.0`.
+3. Open the [Release workflow](https://github.com/Jaiko657/unboxed2d/actions/workflows/release.yml) and press **Run workflow** on `main`. Pushing a tag such as `v0.2.0` does the same.
 
-The release workflow checks that the tag matches `UB_VERSION`, runs every test, and publishes a release with the changelog section and a zip of the files to copy.
+The release workflow runs every test, checks that the tag, `UB_VERSION` and the changelog agree, and publishes a release with the changelog section and a zip of the files to copy.
