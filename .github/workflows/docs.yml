@@ -1,0 +1,53 @@
+name: Docs
+
+on:
+  push:
+    branches: [main, develop]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: docs/package-lock.json
+      - run: sudo apt-get update && sudo apt-get install -y clang lld
+      - name: Every C block in the docs compiles
+        run: python3 docs/check_snippets.py
+      - name: Build the browser demo
+        run: make demo && mkdir -p docs/public/demo && cp build/demo.html docs/public/demo/index.html
+      - run: npm ci && npm run build
+        working-directory: docs
+      - uses: actions/upload-artifact@v7
+        with:
+          name: docs-site
+          path: docs/.vitepress/dist
+      - uses: actions/upload-pages-artifact@v5
+        if: github.ref == 'refs/heads/main' && vars.PUBLISH_DOCS == 'true'
+        with:
+          path: docs/.vitepress/dist
+
+  # A Pages site is public even when its repository is private, so nothing is
+  # published until the repository variable PUBLISH_DOCS is set to true.
+  deploy:
+    needs: build
+    if: github.ref == 'refs/heads/main' && vars.PUBLISH_DOCS == 'true'
+    runs-on: ubuntu-latest
+    permissions:
+      pages: write
+      id-token: write
+    concurrency: pages
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - id: deployment
+        uses: actions/deploy-pages@v5

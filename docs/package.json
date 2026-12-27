@@ -1,0 +1,15 @@
+{
+  "name": "unboxed2d-docs",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "generate": "python3 generate.py",
+    "dev": "npm run generate && vitepress dev",
+    "build": "npm run generate && vitepress build && python3 check_llms.py",
+    "preview": "vitepress preview"
+  },
+  "devDependencies": {
+    "vitepress": "1.6.4",
+    "vitepress-plugin-llms": "1.15.0"
+  }
+}

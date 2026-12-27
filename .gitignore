@@ -1,0 +1,8 @@
+build/
+node_modules/
+docs/.vitepress/dist/
+docs/.vitepress/cache/
+docs/public/demo/
+docs/reference/
+docs/examples/
+__pycache__/

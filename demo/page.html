@@ -1,0 +1,179 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8">
+<title>Unboxed2D playground</title>
+<meta name="claude:search" content="A playable 2D physics demo for the Unboxed2D C library. Run and jump through a bright yellow warehouse of cardboard crates, ropes, a plank bridge, a seesaw, a lift and a cart, or drag, drop and remove things with the pointer. Similar to a physics sandbox or testbed.">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Archivo:wdth,wght@75..125,400..800&display=swap">
+<style>
+:root{--sky:#ffc933;--ink:#1d2b38;--box:#c98a4b;--red:#e2402c;--paper:#fff6dc;color-scheme:light}
+*{box-sizing:border-box;min-width:0}
+html,body{height:100%}
+body{margin:0;background:var(--sky);color:var(--ink);font:500 16px/1.4 Archivo,system-ui,sans-serif;display:flex;flex-direction:column;overflow:hidden}
+header{display:flex;flex-wrap:wrap;align-items:center;gap:6px 20px;padding:10px 16px}
+h1{margin:0;font-size:26px;line-height:1.05;font-weight:800;font-stretch:115%}
+#stats{margin-left:auto;font-variant-numeric:tabular-nums;font-size:15px}
+#stats b{font-weight:700}
+main{flex:1;position:relative}
+canvas{position:absolute;inset:0;width:100%;height:100%;touch-action:none;cursor:crosshair}
+nav{display:flex;gap:8px 18px;flex-wrap:wrap;align-items:center;padding:8px 16px 10px;background:var(--ink);color:var(--paper)}
+fieldset{border:0;margin:0;padding:0;display:flex;gap:4px;flex-wrap:wrap}
+button{font:600 15px/1 Archivo,system-ui,sans-serif;min-height:44px;padding:0 13px;border:0;border-radius:4px;background:#33475a;color:var(--paper);cursor:pointer;touch-action:manipulation;user-select:none;-webkit-user-select:none}
+button:hover{background:#41596f}
+button[aria-pressed=true]{background:var(--sky);color:var(--ink)}
+button:focus-visible{outline:3px solid var(--red);outline-offset:2px}
+#keys{margin-left:auto;font-size:14px}
+#pad{display:none;position:absolute;inset:auto 12px 12px;justify-content:space-between;pointer-events:none}
+#pad div{display:flex;gap:8px;pointer-events:auto}
+#pad button{width:58px;height:58px;font-size:24px;padding:0;background:#1d2b38cc}
+#pad button.on{background:var(--red)}
+@media(pointer:coarse){#pad{display:flex}#keys{display:none}}
+@media(max-width:600px){h1{font-size:21px}#stats{font-size:13px;margin-left:0}#keys{display:none}button{padding:0 10px;font-size:14px}}
+#oops{position:absolute;inset:0;display:grid;place-content:center;font-weight:700}
+</style></head><body>
+<header><h1>Unboxed2D</h1><div id="stats" role="status" aria-live="off"></div></header>
+<main><canvas id="view" aria-label="Physics playground. Arrow keys move, up jumps, down drops through ropes."></canvas>
+<div id="oops">Loading the physics</div>
+<div id="pad"><div><button data-k="left" aria-label="Left">←</button><button data-k="right" aria-label="Right">→</button></div><div><button data-k="down" aria-label="Drop through a rope">↓</button><button data-k="jump" aria-label="Jump">↑</button></div></div></main>
+<nav><fieldset id="tools" aria-label="What the pointer does"></fieldset><fieldset id="scenes" aria-label="Scene"></fieldset>
+<span id="keys">Arrows or WASD to move. Down lets go of a rope.</span></nav>
+<script id="wasm" type="text/plain">@WASM@</script>
+<script type="module">
+const $ = id => document.getElementById(id), W = 1280, H = 640, T = 32;
+const TOOLS = [["Pull", "Drags it with a spring"], ["Place", "Writes its x and y directly"], ["Crate", "Adds a crate"], ["Ball", "Adds a ball"], ["Remove", "Takes it out of the array"]];
+const SCENES = ["Playground", "190 crates", "Empty room"];
+const HERO = 0, CRATE = 1, BALL = 2, PLANK = 3, LIFT = 4, WHEEL = 5;
+const view = $("view"), g = view.getContext("2d");
+const keys = { left: 0, right: 0, jump: 0, down: 0 }, mouse = { x: 0, y: 0, held: false };
+let tool = 0, scene = 0, back, facing = 1, slow = 0, cam = { x: 0, y: 0, s: 1 }, jumpAsked = 0;
+
+const bytes = Uint8Array.from(atob($("wasm").textContent.trim()), c => c.charCodeAt(0));
+const { instance } = await WebAssembly.instantiate(bytes, { env: { sinf: Math.sin, cosf: Math.cos, atan2f: Math.atan2, remainderf: (a, b) => a - b * Math.round(a / b) } });
+const ub = instance.exports, stride = ub.get_thing_size() / 4;
+$("oops").remove();
+
+function paintBack() {
+  back = document.createElement("canvas");
+  back.width = W; back.height = H;
+  const b = back.getContext("2d");
+  b.fillStyle = "#ffc933"; b.fillRect(0, 0, W, H);
+  b.fillStyle = "#ffd75e"; // tall windows, far away
+  for (let x = 90; x < W; x += 230) { b.fillRect(x, 80, 120, 300); }
+  b.fillStyle = "#ffc933";
+  for (let x = 90; x < W; x += 230) { b.fillRect(x + 57, 80, 6, 300); b.fillRect(x, 200, 120, 6); }
+  for (let r = 0; r < 20; r++) for (let c = 0; c < 40; c++) {
+    const k = ub.get_tile(scene, c, r), x = c * T, y = r * T, above = r ? ub.get_tile(scene, c, r - 1) : 35;
+    if (k === 35) {
+      b.fillStyle = "#1d2b38"; b.fillRect(x, y, T, T);
+      if (above !== 35) { b.fillStyle = "#4b647a"; b.fillRect(x, y, T, 5); }
+    }
+    if (k === 61) { // rope: strands that lean one way
+      b.fillStyle = "#fff6dc"; b.fillRect(x, y, T, 8);
+      b.strokeStyle = "#e2402c"; b.lineWidth = 3;
+      for (let i = 0; i < 4; i++) { b.beginPath(); b.moveTo(x + i * 8 + 1, y + 7); b.lineTo(x + i * 8 + 6, y + 1); b.stroke(); }
+      const l = ub.get_tile(scene, c - 1, r) !== 61, e = ub.get_tile(scene, c + 1, r) !== 61;
+      b.fillStyle = "#1d2b38";
+      if (l) b.fillRect(x - 4, y - 4, 8, 16);
+      if (e) b.fillRect(x + T - 4, y - 4, 8, 16);
+    }
+  }
+}
+
+function drawThing(f, u, i) {
+  const x = f[i], y = f[i + 1], hx = f[i + 4], hy = f[i + 5], a = f[i + 6], r = f[i + 8], look = u[i + 11];
+  g.save(); g.translate(x, y); g.rotate(a);
+  if (look === CRATE) {
+    const w = hx * 2, tape = hx * .36;
+    g.fillStyle = "#c98a4b"; g.fillRect(-hx, -hy, w, w);
+    g.fillStyle = "#e3b27a"; g.fillRect(-tape, -hy, tape * 2, w);
+    g.fillStyle = "#a96d34"; g.fillRect(-hx, hy - hx * .2, w, hx * .2);
+    g.strokeStyle = "#7a4a1f"; g.lineWidth = 1.5; g.strokeRect(-hx + .75, -hy + .75, w - 1.5, w - 1.5);
+  } else if (look === BALL) {
+    g.fillStyle = "#e2402c"; g.beginPath(); g.arc(0, 0, r, 0, 7); g.fill();
+    g.strokeStyle = "#fff6dc"; g.lineWidth = r * .28;
+    g.beginPath(); g.moveTo(-r * .95, 0); g.quadraticCurveTo(0, -r * .5, r * .95, 0); g.stroke();
+  } else if (look === WHEEL) {
+    g.fillStyle = "#1d2b38"; g.beginPath(); g.arc(0, 0, r, 0, 7); g.fill();
+    g.fillStyle = "#fff6dc"; g.fillRect(-r * .7, -1.5, r * 1.4, 3); g.fillRect(-1.5, -r * .7, 3, r * 1.4);
+  } else if (look === PLANK) {
+    g.fillStyle = "#8b5526"; g.fillRect(-hx, -hy, hx * 2, hy * 2);
+    g.fillStyle = "#b9793e"; g.fillRect(-hx, -hy, hx * 2, 3);
+  } else if (look === LIFT) {
+    g.fillStyle = "#1d2b38"; g.fillRect(-hx, -hy, hx * 2, hy * 2);
+    g.fillStyle = "#fff6dc"; for (let k = -hx + 6; k < hx - 8; k += 18) g.fillRect(k, -1.5, 9, 3);
+  } else {
+    if (keys.left) facing = -1; else if (keys.right) facing = 1;
+    g.scale(facing, 1);
+    const run = Math.abs(f[i + 2]) > 20 && ub.get_grounded() ? Math.sin(performance.now() / 55) * 5 : 0;
+    g.fillStyle = "#1d2b38"; g.fillRect(-7 + run, 11, 6, 9); g.fillRect(2 - run, 11, 6, 9);
+    g.fillStyle = "#1f7a8c"; g.beginPath(); g.roundRect(-11, -8, 22, 21, 5); g.fill();
+    g.fillStyle = "#f3c9a0"; g.beginPath(); g.roundRect(-9, -20, 19, 15, 5); g.fill();
+    g.fillStyle = "#e2402c"; g.beginPath(); g.roundRect(-11, -22, 21, 7, 3); g.fill(); g.fillRect(4, -18, 11, 3);
+    g.fillStyle = "#1d2b38"; g.fillRect(4, -13, 3, 4);
+  }
+  g.restore();
+}
+
+function draw() {
+  const d = Math.min(devicePixelRatio || 1, 2), w = view.clientWidth, h = view.clientHeight;
+  if (view.width !== Math.round(w * d) || view.height !== Math.round(h * d)) { view.width = Math.round(w * d); view.height = Math.round(h * d); }
+  const f = new Float32Array(ub.memory.buffer, ub.get_things(), ub.get_count() * stride), u = new Uint32Array(f.buffer, f.byteOffset, f.length);
+  let hero = 0;
+  while (u[hero + 9] !== 0) hero += stride;
+  const s = cam.s = Math.max(w / W, h / H), vw = w / s, vh = h / s;
+  const tx = Math.max(0, Math.min(W - vw, f[hero] - vw / 2)), ty = Math.max(0, Math.min(H - vh, f[hero + 1] - vh * .6));
+  if (cam.x === undefined || !mouse.held) { cam.x += (tx - cam.x) * .15; cam.y += (ty - cam.y) * .15; }
+  cam.x = Math.max(0, Math.min(W - vw, cam.x)); cam.y = Math.max(0, Math.min(H - vh, cam.y));
+  g.setTransform(d * s, 0, 0, d * s, -cam.x * d * s, -cam.y * d * s);
+  g.drawImage(back, 0, 0);
+  if (scene === 0) { // what the seesaw turns on
+    g.fillStyle = "#1d2b38"; g.beginPath(); g.moveTo(624, 512); g.lineTo(612, 544); g.lineTo(636, 544); g.fill();
+  }
+  for (let i = 0; i < f.length; i += stride) if (i !== hero) drawThing(f, u, i);
+  drawThing(f, u, hero);
+  if (mouse.held && tool < 2) { g.strokeStyle = "#e2402c"; g.lineWidth = 2; g.beginPath(); g.arc(mouse.x, mouse.y, 7, 0, 7); g.stroke(); }
+}
+
+function step() {
+  const t = performance.now();
+  const ok = ub.tick(keys.left, keys.right, jumpAsked > 0 || keys.jump, keys.down, mouse.x, mouse.y, tool);
+  slow += (performance.now() - t - slow) * .05;
+  if (jumpAsked > 0) jumpAsked--;
+  return ok;
+}
+
+let last = 0, owed = 0, shown = 0;
+function frame(now) {
+  owed = Math.min(owed + (now - last) / 1000, .05); last = now;
+  while (owed >= 1 / 60 - .002) { step(); owed -= 1 / 60; }
+  if (owed < 0) owed = 0;
+  draw();
+  if (now - shown > 250) {
+    shown = now;
+    $("stats").innerHTML = `<b>${ub.get_count()}</b> bodies, <b>${ub.get_awake()}</b> awake, <b>${ub.get_contacts()}</b> contacts, <b>${slow.toFixed(2)}</b> ms a step`;
+  }
+  requestAnimationFrame(frame);
+}
+
+function begin(which) { scene = which; ub.start(which); mouse.held = false; paintBack(); cam.x = cam.y = 0; press("scenes", which); }
+function press(group, n) { [...$(group).children].forEach((b, i) => b.setAttribute("aria-pressed", i === n)); }
+TOOLS.forEach(([name, what], i) => { const b = document.createElement("button"); b.id = "tool-" + i; b.textContent = name; b.title = what; b.onclick = () => { tool = i; press("tools", i); }; $("tools").append(b); });
+SCENES.forEach((name, i) => { const b = document.createElement("button"); b.id = "scene-" + i; b.textContent = name; b.title = "Start again here"; b.onclick = () => begin(i); $("scenes").append(b); });
+
+const point = e => { const r = view.getBoundingClientRect(); mouse.x = Math.max(34, Math.min(W - 34, (e.clientX - r.left) / cam.s + cam.x)); mouse.y = Math.max(34, Math.min(H - 34, (e.clientY - r.top) / cam.s + cam.y)); };
+view.onpointerdown = e => { point(e); view.setPointerCapture(e.pointerId); mouse.held = !!ub.press(mouse.x, mouse.y, tool) && tool < 4; };
+view.onpointermove = point;
+view.onpointerup = view.onpointercancel = () => { mouse.held = false; ub.release(); };
+const KEY = { ArrowLeft: "left", KeyA: "left", ArrowRight: "right", KeyD: "right", ArrowUp: "jump", KeyW: "jump", Space: "jump", ArrowDown: "down", KeyS: "down" };
+addEventListener("keydown", e => { const k = KEY[e.code]; if (!k || (e.code === "Space" && e.target.tagName === "BUTTON")) return; e.preventDefault(); if (!e.repeat && k === "jump") jumpAsked = 6; keys[k] = 1; });
+addEventListener("keyup", e => { const k = KEY[e.code]; if (k) keys[k] = 0; });
+addEventListener("blur", () => { for (const k in keys) keys[k] = 0; });
+for (const b of document.querySelectorAll("#pad button")) {
+  const k = b.dataset.k, set = on => { keys[k] = on; b.classList.toggle("on", !!on); if (on && k === "jump") jumpAsked = 6; };
+  b.onpointerdown = e => { e.preventDefault(); b.setPointerCapture(e.pointerId); set(1); };
+  b.onpointerup = b.onpointercancel = () => set(0);
+}
+press("tools", 0);
+begin(0);
+Object.assign(self, { demo: { ub, mouse, keys, begin, step, draw } });
+requestAnimationFrame(t => { last = t; frame(t); });
+</script></body></html>
