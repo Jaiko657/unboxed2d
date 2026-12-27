@@ -39,7 +39,7 @@
 #define SLEEP_SPEED 0.05f
 #define TIME_TO_SLEEP 0.5f
 #define CORE_FRACTION 0.25f
-#define MAGIC 0x55423244u
+#define MAGIC 0x55423245u /* changes with the layout of what is kept */
 
 typedef uint8_t u8;
 typedef uint32_t u32;
@@ -947,6 +947,9 @@ typedef struct body
 	float inv_mass, inv_inertia;
 	b2Vec2 force;
 	float torque, gravity_scale, drag, spin_drag;
+	float step_up;
+	bool grounded;           /* something was holding it up last step */
+	bool placed;             /* the caller moved it since */
 	float min_extent, max_extent;
 	int first_item, item_count;
 	u32 hash;
@@ -1025,7 +1028,8 @@ static int find_body( const name_map *m, const body *bodies, u64 name )
 	}
 }
 
-/* Reading the scene, shared by the step and by ub_space_build_bodies. */
+/* Reading the scene, shared by the step and by ub_space_build_bodies. A scene
+   that makes no sense fails. A body that makes no sense is only left out. */
 typedef struct gathered
 {
 	body *bodies;
@@ -1033,9 +1037,19 @@ typedef struct gathered
 	item *items;
 	int item_count;
 	name_map map;
-	const char *problem;
+	const char *problem;     /* the first thing that was wrong */
 	u64 bad;
+	int skipped;             /* bodies left out because of it */
 } gathered;
+
+static void complain( gathered *g, const char *why, u64 who )
+{
+	if ( g->skipped++ == 0 )
+	{
+		g->problem = why;
+		g->bad = who;
+	}
+}
 
 static int entry( const ub_bodies *b, int i ) { return b->list ? (int)b->list[i] : i; }
 
@@ -1070,10 +1084,12 @@ static bool gather( gathered *g, arena *a, const ub_scene *scene, float to_m )
 		b->flags = flags;
 		b->name = UB_ID( read_u32( in->id, e, (u32)e ), read_u32( in->generation, e, 0 ) );
 		u32 h = hash_name( b->name );
-		while ( g->map.slots[h & g->map.mask] >= 0 )
+		bool taken = false;
+		for ( int k; !taken && ( k = g->map.slots[h & g->map.mask] ) >= 0; ++h ) taken = g->bodies[k].name == b->name;
+		if ( taken )
 		{
-			if ( g->bodies[g->map.slots[h & g->map.mask]].name == b->name ) FAIL( "two bodies have the same id", b->name );
-			++h;
+			complain( g, "two bodies have the same id, so only the first is used", b->name );
+			continue;
 		}
 		g->map.slots[h & g->map.mask] = g->count;
 		part_head[g->count++] = -1;
@@ -1100,12 +1116,13 @@ static bool gather( gathered *g, arena *a, const ub_scene *scene, float to_m )
 		b->force = ( b2Vec2 ){ force[0] * to_m, force[1] * to_m };
 		b->torque = read1( in->torque, e, 0 ) * to_m * to_m;
 		b->gravity_scale = read1( in->gravity_scale, e, 1 );
+		b->step_up = read1( in->step_up, e, 0 ) * to_m;
 		b->drag = read1( in->drag, e, 0 );
 		b->spin_drag = read1( in->spin_drag, e, 0 );
 		float mass = read1( in->mass, e, 0 );
 		float all = b->in_pos[0] + b->in_pos[1] + b->in_vel[0] + b->in_vel[1] + b->in_angle + b->in_spin + force[0] + force[1] +
-		            b->torque + b->gravity_scale + b->drag + b->spin_drag + mass;
-		if ( !isfinite( all ) ) FAIL( "a body has a value that is infinite or not a number", b->name );
+		            b->torque + b->gravity_scale + b->drag + b->spin_drag + b->step_up + mass;
+		const char *wrong = isfinite( all ) ? NULL : "a body has a value that is infinite or not a number";
 		b->xf.p = ( b2Vec2 ){ b->in_pos[0] * to_m, b->in_pos[1] * to_m };
 		b->xf.q = in->angle.at ? turn( b->in_angle ) : b2Rot_identity;
 		b->moves = ( b->flags & ( UB_STATIC | UB_KINEMATIC ) ) == 0;
@@ -1114,7 +1131,7 @@ static bool gather( gathered *g, arena *a, const ub_scene *scene, float to_m )
 		u32 h = 7;
 		bool boxed = in->half_size.at || in->radius.at;
 		int shape_slot = 0, part = part_head[i];
-		for ( ;; )
+		while ( !wrong )
 		{
 			ub_shape own;
 			const ub_shape *shape;
@@ -1148,12 +1165,31 @@ static bool gather( gathered *g, arena *a, const ub_scene *scene, float to_m )
 				part = part_next[part];
 			}
 			item *it = g->items + g->item_count;
-			if ( !make_item( it, shape, to_m ) ) FAIL( "a body has a shape with no size, or a broken one", b->name );
+			if ( !make_item( it, shape, to_m ) )
+			{
+				wrong = "a body has a shape with no size, or a broken one";
+				break;
+			}
 			it->body = i;
 			it->name = b->name;
 			it->shape = slot;
 			h = stamp_shape( h, shape );
 			++g->item_count;
+		}
+		if ( wrong )
+		{
+			/* Keep the slot, but as something that is nowhere, does nothing and
+			   cannot be found by its name. */
+			complain( g, wrong, b->name );
+			int index = b->index;
+			g->item_count = b->first_item;
+			memset( b, 0, sizeof *b );
+			b->index = index;
+			b->first_item = g->item_count;
+			b->name = UB_LEVEL;
+			b->flags = UB_STATIC;
+			b->xf.q = b2Rot_identity;
+			continue;
 		}
 		b->item_count = g->item_count - b->first_item;
 		const item *items = g->items + b->first_item;
@@ -1237,7 +1273,8 @@ struct work;
 typedef struct header
 {
 	u32 magic;
-	u32 settings;            /* a hash. If gravity or the level changes, wake up */
+	u32 settings;            /* a hash. If gravity changes, everything wakes up */
+	u32 level_stamp;         /* if the level changes, what it touches does */
 	int body_count, joint_count, contact_count;
 	int hidden_count;        /* contacts kept only for their one-way state */
 	size_t bodies, joints, contacts; /* offsets */
@@ -1246,7 +1283,7 @@ typedef struct header
 	size_t work;
 } header;
 
-enum { ONE_WAY_SOLID = 1, ONE_WAY_DROPPED = 2, ONE_WAY = 4 };
+enum { ONE_WAY_SOLID = 1, ONE_WAY_DROPPED = 2, ONE_WAY = 4, CLIMBING = 8 };
 
 /* One contact while it is being solved. From Box2D. */
 typedef struct joined_point
@@ -1316,6 +1353,7 @@ typedef struct work
 	u32 contact_mask;
 	u8 *seen;
 	u32 settings;
+	bool level_changed;
 	bool no_sleep, no_continuous;
 } work;
 
@@ -1498,6 +1536,76 @@ static float rolling_radius( const item *it )
 	return it->hull.count < 3 ? it->hull.radius : it->hull.radius + 0.25f * ( it->min_extent - it->hull.radius );
 }
 
+/* Would this body fit if it were moved by this much? Asks about things that do
+   not move. */
+static bool fits( const work *w, const body *b, b2Vec2 by )
+{
+	b2Transform xf = b->xf;
+	xf.p = b2Add( xf.p, by );
+	for ( int k = b->first_item; k < b->first_item + b->item_count; ++k )
+	{
+		const item *mine = w->g.items + k;
+		if ( sensor( mine ) ) continue;
+		b2AABB box = hull_box( &mine->hull, xf );
+		for ( int set = 0; set < 2; ++set )
+		{
+			const item *items = set ? w->g.items : (const item *)w->level->items;
+			walk q;
+			walk_begin( &q, set ? w->nodes : w->level->nodes, set ? w->node_count : w->level->node_count, box );
+			for ( int i; ( i = walk_next( &q ) ) >= 0; )
+			{
+				const item *it = items + i;
+				const body *other = set ? w->g.bodies + it->body : w->g.bodies + w->g.count;
+				if ( other == b || other->moves || sensor( it ) || one_way( it ) || !layers_meet( &mine->surface, &it->surface ) ) continue;
+				touch t = collide( mine, xf, it, other->xf );
+				for ( int p = 0; p < t.count; ++p )
+					if ( t.gap[p] < -0.5f * SLOP ) return false;
+			}
+		}
+	}
+	return true;
+}
+
+/* A side that is low enough to step on is treated as a floor we have sunk into,
+   so the solver lifts the body over it and leaves its speed alone. */
+static bool climb( const work *w, ub_contact *c, const item *ia, const item *ib )
+{
+	const body *a = w->g.bodies + c->body_a, *b = w->g.bodies + c->body_b;
+	bool first = a->moves && !b->moves; /* a is the one climbing */
+	if ( !first && ( a->moves || !b->moves ) ) return false;
+	const body *me = first ? a : b, *ledge = first ? b : a;
+	const item *mine = first ? ia : ib, *it = first ? ib : ia;
+	if ( !( me->step_up > 0 ) || !me->grounded || !( me->gravity_scale > 0 ) || one_way( it ) ) return false;
+	b2Vec2 up = b2Neg( b2Normalize( w->gravity ) );
+	b2Vec2 out = first ? b2Neg( V( c->normal, 1 ) ) : V( c->normal, 1 );
+	float lean = b2Dot( out, up );
+	if ( lean > 0.999f || lean < -0.1f ) return false; /* a floor, or an overhang */
+	if ( lean > 0.7f && it->hull.count < 3 ) return false;
+	if ( lean > 0.1f ) /* a slope is walked up as it is. The corner of a step is not */
+	{
+		b2Vec2 local = b2InvRotateVector( ledge->xf.q, out );
+		for ( int i = 0; i < it->hull.count && it->hull.count >= 3; ++i )
+			if ( b2Dot( it->hull.normals[i], local ) > 0.999f ) return false;
+	}
+	float height = one_way_depth( it, ledge->xf, &mine->hull, me->xf, up );
+	if ( height < -SLOP || height > me->step_up + 0.5f * SLOP ) return false;
+	b2Vec2 in = b2MulSV( -( b2MaxFloat( c->points[0].gap, 0 ) + 2 * SLOP ), out );
+	if ( !fits( w, me, b2MulAdd( in, height + SLOP, up ) ) ) return false;
+
+	b2Vec2 p = b2Add( a->center, V( c->points[0].arm_a, 1 ) );
+	p = b2MulAdd( p, top_along( &it->hull, ledge->xf, up ) - b2Dot( p, up ), up );
+	c->normal = U( first ? b2Neg( up ) : up, 1 );
+	c->count = 1;
+	ub_contact_point *q = c->points;
+	memset( q, 0, 2 * sizeof *q );
+	q->arm_a = U( b2Sub( p, a->center ), 1 );
+	q->arm_b = U( b2Sub( p, b->center ), 1 );
+	q->gap = -height;
+	q->id = 0xffff;
+	c->state |= CLIMBING;
+	return true;
+}
+
 /* Fill in one contact. In metres until the end of the step. */
 static void touch_pair( work *w, ub_contact *c )
 {
@@ -1517,7 +1625,7 @@ static void touch_pair( work *w, ub_contact *c )
 	if ( old )
 	{
 		w->seen[old_index] = 1;
-		c->state = old->state;
+		c->state = old->state & ~(u32)CLIMBING;
 	}
 
 	bool solid = true;
@@ -1566,6 +1674,11 @@ static void touch_pair( work *w, ub_contact *c )
 	{
 		if ( side_is_hidden( w, c, a->center ) ) c->count = 0;
 		else flatten_seam( w, c, a->center );
+	}
+	if ( c->count > 0 && !trigger && climb( w, c, ia, ib ) && old && old->points[0].id == 0xffff )
+	{
+		c->points[0].warm_normal = old->points[0].warm_normal;
+		c->points[0].warm_tangent = old->points[0].warm_tangent;
 	}
 	/* A little overlap is allowed before the soft contact settles, so counting
 	   the last couple of centimetres as touching avoids flicker. */
@@ -1629,6 +1742,123 @@ static void add_pair( work *w, int body_a, int item_ia, int other, int item_ib, 
 	{
 		if ( asleep( a ) ) wake_island( w, a->island, queue_end );
 		if ( asleep( b ) ) wake_island( w, b->island, queue_end );
+	}
+}
+
+/* The item of a body that a contact remembered from an earlier step is about. */
+static const item *item_of( const work *w, int index, int shape )
+{
+	const body *b = w->g.bodies + index;
+	for ( int k = b->first_item; k < b->first_item + b->item_count; ++k )
+		if ( w->g.items[k].shape == shape ) return w->g.items + k;
+	return NULL;
+}
+
+/* Does this part of the level hold the body up at this point just as before? */
+static bool holds( const work *w, const ub_contact *c, const body *b, const item *mine, const item *it, const ub_contact_point *p )
+{
+	if ( sensor( it ) || !layers_meet( &mine->surface, &it->surface ) ) return false;
+	if ( one_way( it ) != ( ( c->state & ONE_WAY_SOLID ) != 0 ) && !one_way( mine ) ) return false;
+	if ( c->friction != mix( mine->surface.friction, it->surface.friction ) ) return false;
+	if ( c->bounce != b2MaxFloat( mine->surface.bounce, it->surface.bounce ) ) return false;
+	if ( c->belt != ( mine->surface.belt + it->surface.belt ) * w->upm ) return false;
+	touch t = collide( mine, b->xf, it, b2Transform_identity );
+	b2Vec2 n = V( c->normal, 1 ), along = b2RightPerp( n );
+	if ( t.count == 0 || b2Dot( t.normal, n ) < 0.999f ) return false;
+	/* Relative to the body, as the solver's arms are. */
+	float where = b2Dot( V( p->arm_a, 1 ), along ), lo = FLT_MAX, hi = -FLT_MAX, gap = FLT_MAX;
+	for ( int i = 0; i < t.count; ++i )
+	{
+		float x = b2Dot( b2Sub( t.point[i], b2Sub( b->center, b->xf.p ) ), along );
+		lo = b2MinFloat( lo, x );
+		hi = b2MaxFloat( hi, x );
+		gap = b2MinFloat( gap, b2AbsFloat( t.gap[i] - p->gap * w->to_m ) );
+	}
+	return where > lo - 2 * SLOP && where < hi + 2 * SLOP && gap < 0.5f * SLOP;
+}
+
+/* The part of the level that now does what this remembered contact did. NULL if
+   there is none, or if some point of the contact has lost its support. */
+static const item *same_ground( const work *w, const ub_contact *c, int index )
+{
+	const body *b = w->g.bodies + index;
+	const item *mine = item_of( w, index, c->shape_a ), *items = w->level->items, *found = NULL;
+	if ( !mine ) return NULL;
+	b2AABB box = fatten( mine->box, 4 * SLOP );
+	for ( int k = 0; k < c->count; ++k )
+	{
+		const item *here = NULL;
+		walk q;
+		walk_begin( &q, w->level->nodes, w->level->node_count, box );
+		for ( int i; !here && ( i = walk_next( &q ) ) >= 0; )
+			if ( holds( w, c, b, mine, items + i, c->points + k ) ) here = items + i;
+		if ( !here ) return NULL;
+		found = here;
+	}
+	return found;
+}
+
+/* Is there a remembered contact with the level that explains this one? */
+static bool expected( const work *w, u64 name, const item *mine, const item *it, const touch *t )
+{
+	for ( int i = 0; i < w->old_contact_count; ++i )
+	{
+		const ub_contact *c = w->old_contacts + i;
+		if ( c->a != name || c->b != UB_LEVEL || c->shape_a != mine->shape || !( c->flags & UB_TOUCHING ) ) continue;
+		bool trigger = ( c->flags & UB_TRIGGER ) != 0;
+		if ( trigger != ( sensor( mine ) || sensor( it ) ) ) continue;
+		if ( trigger ? c->tag_b == it->surface.tag : b2Dot( V( c->normal, 1 ), t->normal ) > 0.99f ) return true;
+	}
+	return false;
+}
+
+/* The level is not the one we fell asleep on. Wake what has lost some of its
+   support, or has something new inside it, and let the rest sleep. It is the
+   ground that is compared and not the shapes, because editing one tile may
+   merge the others into different boxes. */
+static void wake_near_changes( work *w )
+{
+	const item *items = w->level->items;
+	for ( int i = 0; i < w->old_contact_count; ++i )
+	{
+		const ub_contact *c = w->old_contacts + i;
+		if ( c->b != UB_LEVEL || !( c->flags & UB_TOUCHING ) ) continue;
+		int a = find_end( w, c->a );
+		if ( a < 0 || !asleep( w->g.bodies + a ) || w->wake[w->g.bodies[a].island] ) continue;
+		bool still = false;
+		if ( c->flags & UB_TRIGGER )
+		{
+			const body *b = w->g.bodies + a;
+			const item *mine = item_of( w, a, c->shape_a );
+			walk q;
+			if ( mine ) walk_begin( &q, w->level->nodes, w->level->node_count, mine->box );
+			for ( int k; mine && !still && ( k = walk_next( &q ) ) >= 0; )
+			{
+				if ( items[k].surface.tag != c->tag_b || !( sensor( mine ) || sensor( items + k ) ) ) continue;
+				touch t = collide( mine, b->xf, items + k, b2Transform_identity );
+				still = layers_meet( &mine->surface, &items[k].surface ) && t.count > 0 && b2MinFloat( t.gap[0], t.gap[t.count - 1] ) <= 0;
+			}
+		}
+		else still = same_ground( w, c, a ) != NULL;
+		if ( !still ) w->wake[w->g.bodies[a].island] = 1;
+	}
+	for ( int k = 0; k < w->g.item_count; ++k )
+	{
+		const item *mine = w->g.items + k;
+		const body *b = w->g.bodies + mine->body;
+		if ( !asleep( b ) || w->wake[b->island] ) continue;
+		walk q;
+		walk_begin( &q, w->level->nodes, w->level->node_count, mine->box );
+		for ( int i; ( i = walk_next( &q ) ) >= 0; )
+		{
+			const item *it = items + i;
+			bool trigger = sensor( mine ) || sensor( it );
+			if ( !layers_meet( &mine->surface, &it->surface ) || ( sensor( mine ) && sensor( it ) ) || ( !trigger && one_way( it ) ) ) continue;
+			touch t = collide( mine, b->xf, it, b2Transform_identity );
+			float gap = FLT_MAX;
+			for ( int p = 0; p < t.count; ++p ) gap = b2MinFloat( gap, t.gap[p] );
+			if ( gap <= ( trigger ? 0 : -2 * SLOP ) && !expected( w, mine->name, mine, it, &t ) ) w->wake[b->island] = 1;
+		}
 	}
 }
 
@@ -1761,7 +1991,8 @@ ub_result ub_find_contacts( void *memory, size_t bytes, const ub_scene *scene, f
 	}
 
 	float settings[] = { w->gravity.x, w->gravity.y, w->upm };
-	w->settings = hash_words( w->level->stamp, settings, 3 );
+	w->settings = hash_words( 1, settings, 3 );
+	w->level_changed = head->body_count > 0 && w->level->stamp != head->level_stamp;
 	bool wake_all = w->settings != head->settings || w->no_sleep;
 
 	for ( int i = 0; i < n; ++i ) bodies[i].changed = true;
@@ -1775,7 +2006,8 @@ ub_result ub_find_contacts( void *memory, size_t bytes, const ub_scene *scene, f
 			b->island = o->island;
 			b->sleep_time = o->sleep_time;
 			b->toi = o->toi != 0;
-			b->changed = memcmp( o->pos, b->in_pos, sizeof o->pos ) != 0 || memcmp( o->vel, b->in_vel, sizeof o->vel ) != 0 ||
+			b->placed = memcmp( o->pos, b->in_pos, sizeof o->pos ) != 0;
+			b->changed = b->placed || memcmp( o->vel, b->in_vel, sizeof o->vel ) != 0 ||
 			             o->angle != b->in_angle || o->spin != b->in_spin || o->hash != b->hash ||
 			             b->force.x != 0 || b->force.y != 0 || b->torque != 0 || ( b->flags & ( UB_NEVER_SLEEP | UB_DROP ) );
 			if ( b->changed ) b->sleep_time = 0;
@@ -1801,6 +2033,8 @@ ub_result ub_find_contacts( void *memory, size_t bytes, const ub_scene *scene, f
 		int ends[2] = { find_end( w, c->a ), find_end( w, c->b ) };
 		for ( int e = 0; e < 2; ++e )
 		{
+			if ( ends[e] >= 0 && !bodies[ends[e]].placed && ( e ? 1 : -1 ) * b2Dot( V( c->normal, 1 ), w->gravity ) < -0.7f * b2Length( w->gravity ) )
+				bodies[ends[e]].grounded = true;
 			if ( ends[e] < 0 || bodies[ends[e]].island == 0 ) continue;
 			int o = ends[1 - e];
 			const motion *m = o >= 0 ? w->motion + o : NULL;
@@ -1808,6 +2042,7 @@ ub_result ub_find_contacts( void *memory, size_t bytes, const ub_scene *scene, f
 			if ( !still ) w->wake[bodies[ends[e]].island] = 1;
 		}
 	}
+	if ( w->level_changed && !wake_all ) wake_near_changes( w );
 	int queue_end = 0;
 	for ( int i = 0; i < n; ++i )
 	{
@@ -1880,6 +2115,12 @@ ub_result ub_find_contacts( void *memory, size_t bytes, const ub_scene *scene, f
 			c->body_a = a;
 			c->body_b = b;
 			c->item_a = c->item_b = -1;
+			if ( resting && w->level_changed && c->b == UB_LEVEL )
+			{
+				/* The same ground may have another place in your array now. */
+				const item *it = same_ground( w, c, a );
+				if ( it ) c->shape_b = it->shape, c->tag_b = it->surface.tag;
+			}
 			if ( !resting )
 			{
 				c->flags = ( o->flags & UB_TRIGGER ) | UB_ENDED;
@@ -1918,6 +2159,9 @@ ub_result ub_find_contacts( void *memory, size_t bytes, const ub_scene *scene, f
 	r.contacts = w->contacts;
 	r.contact_count = w->contact_count;
 	r.skipped_joints = w->skipped;
+	r.skipped_bodies = w->g.skipped;
+	r.problem = w->g.problem;
+	r.bad_body = w->g.bad;
 	for ( int i = 0; i < n; ++i ) r.awake_count += bodies[i].moves && !asleep( bodies + i );
 	return r;
 }
@@ -2559,6 +2803,7 @@ static void sweep_body( work *w, int index, const int *heads, const int *nexts )
 		const ub_contact *c = w->contacts + ( link >> 1 );
 		if ( c->flags & ( UB_IGNORE | UB_TRIGGER ) || c->item_a < 0 ) continue;
 		if ( ( c->state & ONE_WAY ) && !( c->state & ONE_WAY_SOLID ) ) continue;
+		if ( c->state & CLIMBING ) continue;
 		int o = ( link & 1 ) ? c->body_a : c->body_b;
 		const body *ob = w->g.bodies + o;
 		/* Moving things are only swept against each other for bullets, because
@@ -2655,7 +2900,12 @@ ub_result ub_solve( void *memory, const ub_scene *scene )
 		float vel[2];
 		read2( in->velocity, b->index, vel );
 		float spin = read1( in->spin, b->index, 0 );
-		if ( !isfinite( vel[0] + vel[1] + spin ) ) return bad( "a velocity is infinite or not a number", b->name );
+		if ( !isfinite( vel[0] + vel[1] + spin ) )
+		{
+			/* Carry on with the velocity it had, which also mends yours. */
+			complain( &w->g, "a velocity was made infinite or not a number before ub_solve, so the change was ignored", b->name );
+			continue;
+		}
 		m->v = ( b2Vec2 ){ vel[0] * w->to_m, vel[1] * w->to_m };
 		m->w = b->moves && b->inv_inertia == 0 ? 0 : spin;
 	}
@@ -2893,10 +3143,13 @@ ub_result ub_solve( void *memory, const ub_scene *scene )
 	                    sizeof( ub_contact ) * (size_t)( shown + hidden ) };
 	const void *from[3] = { keep, keep_joints, keep_contacts };
 	size_t offsets[3];
-	u32 settings = w->settings;
+	u32 settings = w->settings, level_stamp = w->level->stamp;
 	ub_result r = { 0 };
 	r.bytes_needed = w->mem.used + solve_bytes( n, w->joint_count, w->contact_count );
 	r.skipped_joints = w->skipped;
+	r.skipped_bodies = w->g.skipped;
+	r.problem = w->g.problem;
+	r.bad_body = w->g.bad;
 	r.awake_count = awake;
 	int kept_joints = w->joint_count;
 	for ( int i = 0; i < 3; ++i ) /* w is overwritten here */
@@ -2914,6 +3167,7 @@ ub_result ub_solve( void *memory, const ub_scene *scene )
 	head->contact_count = shown;
 	head->hidden_count = hidden;
 	head->settings = settings;
+	head->level_stamp = level_stamp;
 	head->self = NULL;
 	r.contacts = (ub_contact *)( base + offsets[2] );
 	r.contact_count = shown;

@@ -20,7 +20,7 @@ This is the way to add it to a Makefile, a console toolchain or a unity build.
 include(FetchContent)
 FetchContent_Declare(unboxed2d
   GIT_REPOSITORY https://github.com/Jaiko657/unboxed2d.git
-  GIT_TAG v0.1.0)
+  GIT_TAG v0.2.0)
 FetchContent_MakeAvailable(unboxed2d)
 target_link_libraries(game PRIVATE unboxed2d::unboxed2d)
 ```

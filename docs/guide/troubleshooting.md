@@ -4,11 +4,13 @@ description: Symptoms and their usual causes.
 
 # When something is wrong
 
-Check `status` first. If it is `UB_BAD_INPUT`, print `problem`.
+Check `status`, and print `problem` whenever it is set.
 
 | What you see | Likely cause |
 |---|---|
 | Nothing moves | `status` is not `UB_OK`, `bodies.count` is 0, or gravity is not set |
+| One thing is frozen and others pass through it | It was skipped. See `skipped_bodies` and `problem` |
+| A character stops at tiny ledges | Give it a `step_up` |
 | Things never turn over | No `angle` or `spin` stream |
 | Everything slides like ice | A `surface` that was zeroed. Start from `ub_surface_default()` |
 | Things move in slow motion, or stacks look soft | `units_per_meter` is not set and your units are pixels |

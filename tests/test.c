@@ -1038,13 +1038,6 @@ static void bad_input_is_explained( void )
 		CHECK( r.status == UB_BAD_INPUT && r.problem, what " was accepted" );                                          \
 		CHECK( memcmp( before, s->t, sizeof before ) == 0, what " changed something" );                                \
 	} while ( 0 )
-	s->t[1].pos.x = NAN;
-	EXPECT_BAD( "NaN" );
-	CHECK( ub_step( s->mem, s->bytes, &s->scene, DT ).bad_body == 1, "blamed the wrong body" );
-	s->t[1].pos.x = 0;
-	s->t[2].id = 1;
-	EXPECT_BAD( "a repeated id" );
-	s->t[2].id = 2;
 	s->scene.bodies.position.stride = 0;
 	EXPECT_BAD( "a shared position" );
 	s->scene.bodies.position = UB_FIELD( s->t, pos );
@@ -1055,6 +1048,261 @@ static void bad_input_is_explained( void )
 	CHECK( s->t[0].pos.y == 100, "a body that is off moved" );
 	s->n = 0;
 	step( s, 3 ); /* nothing at all */
+	sim_free( s );
+}
+
+static void bad_bodies_are_left_out( void )
+{
+	for ( int kind = 0; kind < 4; ++kind )
+	{
+		/* Two stacks side by side. Something in the first one goes wrong. */
+		Sim *s = stack( 3 );
+		for ( int i = 0; i < 3; ++i ) add( s, 5, 3 + 1.02f * (float)i, 0.5f, 0.5f );
+		if ( kind == 1 ) step( s, 200 ); /* asleep */
+		Thing *t = &s->t[1];
+		if ( kind < 2 ) t->pos.x = NAN;
+		if ( kind == 2 ) t->id = 0;
+		if ( kind == 3 ) t->radius = -1;
+		Thing before = *t;
+		s->scene.bodies.count = s->n;
+		for ( int i = 0; i < 200; ++i )
+		{
+			ub_result r = ub_step( s->mem, s->bytes, &s->scene, DT );
+			CHECK( r.status == UB_OK && r.skipped_bodies == 1 && r.problem, "kind %d: status %d, %d skipped", kind, r.status, r.skipped_bodies );
+			CHECK( r.bad_body == ( kind == 2 ? 0u : 1u ), "kind %d: blamed %u", kind, UB_ID_INDEX( r.bad_body ) );
+			for ( int k = 0; k < r.contact_count; ++k ) CHECK( r.contacts[k].a != UB_LEVEL, "a contact with nobody" );
+		}
+		CHECK( memcmp( &before, t, sizeof before ) == 0, "kind %d: the bad body was written to", kind );
+		CHECK( fabsf( s->t[2].pos.y - 1.5f ) < 0.03f, "kind %d: the crate above should have dropped by one, y %f", kind, s->t[2].pos.y );
+		CHECK( fabsf( s->t[5].pos.y - 2.5f ) < 0.03f, "kind %d: the other stack did not carry on, y %f", kind, s->t[5].pos.y );
+		/* Mend it and it is back. */
+		t->pos = v2( 0, 5 );
+		t->id = 1;
+		t->radius = 0;
+		step( s, 200 );
+		CHECK( s->r.skipped_bodies == 0 && !s->r.problem && fabsf( t->pos.y - 2.5f ) < 0.03f, "kind %d: y %f once mended", kind, t->pos.y );
+		sim_free( s );
+	}
+	/* A joint to a body that is left out is skipped too, and does not pin the other. */
+	Sim *s = sim_new();
+	add( s, 0, 0, 0.5f, 0.5f );
+	add( s, 2, 0, 0.5f, 0.5f );
+	ub_joint j = joint( UB_WELD, 0, 1, v2( 1, 0 ), v2( -1, 0 ) );
+	s->scene.joints = &j;
+	s->scene.joint_count = 1;
+	step( s, 5 );
+	s->t[0].vel.y = INFINITY;
+	step( s, 30 );
+	CHECK( s->r.skipped_joints == 1 && s->t[1].pos.y < -1, "y %f", s->t[1].pos.y );
+	/* A bad velocity written between the two halves. */
+	s->t[0].vel = v2( 0, 0 );
+	ub_find_contacts( s->mem, s->bytes, &s->scene, DT );
+	s->t[0].vel.x = NAN;
+	ub_result r = ub_solve( s->mem, &s->scene );
+	CHECK( r.status == UB_OK && r.skipped_bodies == 1 && isfinite( s->t[0].vel.x ), "bad velocity in the middle" );
+	/* Queries leave it out as well. */
+	s->t[0].pos.x = NAN;
+	ub_space space;
+	static double memory[4096];
+	CHECK( ub_space_build_bodies( &space, memory, sizeof memory, &s->scene ) && space.item_count == 1, "space of %d", space.item_count );
+	sim_free( s );
+}
+
+/* Hold right for a while and say how far it got. */
+static float walk_right( Sim *s, Thing *t, float speed, int ticks )
+{
+	for ( int i = 0; i < ticks; ++i )
+	{
+		t->vel.x = speed;
+		step( s, 1 );
+	}
+	return t->pos.x;
+}
+
+static void stepping_up( void )
+{
+	for ( int kind = 0; kind < 3; ++kind )         /* upright box, rounded box, circle */
+		for ( float speed = 1; speed < 14; speed *= 2 )
+			for ( float height = 1 / 32.0f; height < 0.5f; height *= 1.9f )
+				for ( int allowed = 0; allowed < 2; ++allowed )
+				{
+					float steps[2] = { allowed ? height : height - 0.02f, 0 };
+					Sim *s = sim_new();
+					s->scene.bodies.step_up = UB_ARRAY( steps );
+					wall( s, ub_box( v2( 0, -1 ), v2( 50, 1 ) ) );
+					wall( s, ub_box( v2( 22, height - 1 ), v2( 20, 1 ) ) ); /* from x 2 */
+					Thing *t = add( s, 0, 0.5f, 0.4f, 0.5f );
+					t->flags = UB_FIXED_ROTATION | UB_NEVER_SLEEP;
+					t->surface.friction = 0;
+					if ( kind == 1 ) t->half = v2( 0.35f, 0.45f ), t->radius = 0.05f;
+					if ( kind == 2 ) t->half = v2( 0, 0 ), t->radius = 0.5f;
+					step( s, 5 );
+					int ticks = (int)( 5 / speed * 60 );
+					float x = walk_right( s, t, speed, ticks );
+					if ( allowed )
+					{
+						CHECK( x > 0.9f * speed * (float)ticks / 60, "kind %d speed %g height %g: held up at %f", kind, speed, height, x );
+						CHECK( fabsf( t->pos.y - 0.5f - height ) < 0.02f, "kind %d speed %g height %g: y %f", kind, speed, height, t->pos.y );
+						CHECK( fabsf( t->vel.y ) < 0.2f, "kind %d speed %g height %g: thrown up at %f", kind, speed, height, t->vel.y );
+					}
+					/* Round ones can roll over small things without help. */
+					else if ( kind == 0 ) CHECK( x < 1.65f && t->pos.y < 0.55f, "speed %g height %g: climbed too high a step, %f %f", speed, height, x, t->pos.y );
+					sim_free( s );
+				}
+
+	float step_up = 0.3f;
+	/* A wall made of small cells is a wall, even though each cell is low. */
+	Sim *s = sim_new();
+	s->scene.bodies.step_up = UB_ALL( &step_up );
+	wall( s, ub_box( v2( 0, -1 ), v2( 50, 1 ) ) );
+	for ( int i = 0; i < 8; ++i ) wall( s, ub_box( v2( 2.125f, 0.125f + 0.25f * (float)i ), v2( 0.125f, 0.125f ) ) );
+	Thing *t = add( s, 0, 0.5f, 0.4f, 0.5f );
+	t->flags = UB_FIXED_ROTATION;
+	float x = walk_right( s, t, 6, 60 );
+	CHECK( x < 1.65f && fabsf( t->pos.y - 0.5f ) < 0.02f, "climbed a wall of cells: %f %f", x, t->pos.y );
+	/* No room above the ledge. */
+	s->scene.level_shape_count = 1;
+	wall( s, ub_box( v2( 3, 0.1f ), v2( 1, 0.1f ) ) );
+	wall( s, ub_box( v2( 3, 1.6f ), v2( 1, 0.5f ) ) );
+	t->pos = v2( 0, 0.5f );
+	x = walk_right( s, t, 6, 60 );
+	CHECK( x < 1.65f && fabsf( t->pos.y - 0.5f ) < 0.02f, "squeezed under a ceiling: %f %f", x, t->pos.y );
+	/* Falling past a ledge does not grab it. */
+	s->scene.level_shape_count = 1;
+	wall( s, ub_box( v2( 3, 2.5f ), v2( 1, 2.5f ) ) );
+	t->pos = v2( 1.55f, 5.3f );
+	t->surface.friction = 0;
+	t->vel = v2( 0, 0 );
+	x = walk_right( s, t, 2, 90 );
+	CHECK( t->pos.y < 0.55f, "grabbed a ledge in the air, y %f", t->pos.y );
+	sim_free( s );
+
+	/* A slope is still a slope: no faster and no hopping. */
+	float at[2];
+	for ( int on = 0; on < 2; ++on )
+	{
+		s = sim_new();
+		if ( on ) s->scene.bodies.step_up = UB_ALL( &step_up );
+		ub_vec2 ramp[3] = { { 1, 0 }, { 7, 0 }, { 7, 3 } };
+		wall( s, ub_box( v2( 0, -1 ), v2( 50, 1 ) ) );
+		wall( s, ub_polygon( ramp, 3 ) );
+		t = add( s, 0, 0.5f, 0, 0 );
+		t->radius = 0.5f;
+		t->flags = UB_FIXED_ROTATION;
+		walk_right( s, t, 3, 60 );
+		at[on] = t->pos.y;
+		sim_free( s );
+	}
+	CHECK( at[0] > 1 && fabsf( at[0] - at[1] ) < 0.05f, "on a slope: %f without and %f with", at[0], at[1] );
+
+	/* Stairs of cells, in pixels with y down, then a still body and a lift. */
+	s = sim_new();
+	float pixels = 9;
+	s->scene.units_per_meter = 32;
+	s->scene.gravity = v2( 0, 900 );
+	s->scene.bodies.step_up = UB_ALL( &pixels );
+	wall( s, ub_box( v2( 0, 32 ), v2( 2000, 32 ) ) );
+	for ( int i = 0; i < 8; ++i )
+		for ( int k = 0; k <= i; ++k ) wall( s, ub_box( v2( 104 + 8 * (float)i, -4 - 8 * (float)k ), v2( 4, 4 ) ) );
+	t = add( s, 0, -16, 10, 16 );
+	t->flags = UB_FIXED_ROTATION;
+	t->surface.friction = 0;
+	Thing *block = add( s, 300, -4, 40, 4 );
+	block->flags = UB_STATIC;
+	x = walk_right( s, t, 90, 78 ); /* to about 117 + */
+	CHECK( x > 105 && t->pos.y < -30, "stuck on the stairs at %f %f", x, t->pos.y );
+	x = walk_right( s, t, 90, 130 );
+	CHECK( x > 270 && fabsf( t->pos.y + 24 ) < 1, "did not step onto the block: %f %f", x, t->pos.y );
+	sim_free( s );
+}
+
+static void editing_the_level( void )
+{
+	for ( int prebuilt = 0; prebuilt < 2; ++prebuilt )
+	{
+		/* A floor of ten tiles, with a stack of two crates over every other seam. */
+		Sim *s = sim_new();
+		static double memory[8192];
+		ub_space space;
+#define CHANGED()                                                                                                      \
+	do                                                                                                                 \
+	{                                                                                                                  \
+		if ( !prebuilt ) break;                                                                                        \
+		CHECK( ub_space_build( &space, memory, sizeof memory, s->level, s->scene.level_shape_count, 1 ), "space" );    \
+		s->scene.level = &space;                                                                                       \
+	} while ( 0 )
+		for ( int i = 0; i < 10; ++i ) wall( s, ub_box( v2( 2 * (float)i + 1, -1 ), v2( 1, 1 ) ) );
+		for ( int i = 0; i < 4; ++i )
+			for ( int k = 0; k < 2; ++k ) add( s, 2 + 4 * (float)i, 0.5f + (float)k, 0.5f, 0.5f );
+		CHANGED();
+		step( s, 200 );
+		CHECK( s->r.awake_count == 0, "%d awake", s->r.awake_count );
+
+		wall( s, ub_box( v2( 30, 5 ), v2( 1, 1 ) ) )->tag = 9; /* far away */
+		CHANGED();
+		step( s, 1 );
+		CHECK( s->r.awake_count == 0, "a far tile woke %d", s->r.awake_count );
+		wall( s, ub_box( v2( 3.5f, 0.5f ), v2( 0.5f, 0.5f ) ) ); /* close, but not touching */
+		CHANGED();
+		step( s, 1 );
+		CHECK( s->r.awake_count == 0, "a tile beside it woke %d", s->r.awake_count );
+
+		/* The same ground cut up in another way, and in another order. */
+		s->scene.level_shape_count = 0;
+		wall( s, ub_box( v2( 15, -1 ), v2( 5, 1 ) ) )->tag = 3;
+		wall( s, ub_box( v2( 5, -1 ), v2( 5, 1 ) ) )->tag = 4;
+		CHANGED();
+		step( s, 1 );
+		CHECK( s->r.awake_count == 0, "merging tiles woke %d", s->r.awake_count );
+		int seen = 0;
+		for ( int i = 0; i < s->r.contact_count; ++i )
+		{
+			const ub_contact *c = s->r.contacts + i;
+			if ( c->b != UB_LEVEL ) continue;
+			++seen;
+			CHECK( ( c->tag_b == 3 && c->shape_b == 0 ) || ( c->tag_b == 4 && c->shape_b == 1 ), "tag %u shape %d is out of date", c->tag_b, c->shape_b );
+		}
+		CHECK( seen == 8, "%d contacts with the floor", seen ); /* two each, from before */
+
+		/* A hole under half of the second stack. */
+		s->scene.level_shape_count = 0;
+		wall( s, ub_box( v2( 3, -1 ), v2( 3, 1 ) ) );
+		wall( s, ub_box( v2( 14, -1 ), v2( 6, 1 ) ) );
+		CHANGED();
+		step( s, 1 );
+		CHECK( s->r.awake_count == 2, "a hole woke %d", s->r.awake_count );
+		step( s, 200 );
+		CHECK( s->t[1].pos.y > 1.4f && s->t[5].pos.y > 1.4f, "the wrong ones fell" );
+
+		/* Something new inside a sleeping crate, and a floor that turns to a belt. */
+		wall( s, ub_box( v2( 2.6f, 0.5f ), v2( 0.3f, 0.3f ) ) );
+		CHANGED();
+		step( s, 1 );
+		CHECK( s->r.awake_count >= 2 && s->t[5].vel.x == 0 && s->t[5].vel.y == 0, "a tile in a crate woke %d", s->r.awake_count );
+		step( s, 200 );
+		s->level[1].surface.belt = 1;
+		CHANGED();
+		step( s, 30 );
+		CHECK( s->t[4].vel.x > 0.5f && s->t[6].vel.x > 0.5f, "the belt did not wake them" );
+#undef CHANGED
+		sim_free( s );
+	}
+
+	/* A sensor that appears around a sleeping crate, and goes again. */
+	Sim *s = stack( 1 );
+	step( s, 200 );
+	wall( s, ub_box( v2( 0, 0.5f ), v2( 2, 2 ) ) )->flags = UB_SENSOR;
+	s->level[1].surface.tag = 5;
+	step( s, 1 );
+	CHECK( contact_with( s, 0, UB_TRIGGER ) && contact_with( s, 0, UB_TRIGGER )->flags & UB_BEGAN, "a new sensor was missed" );
+	step( s, 200 );
+	CHECK( s->r.awake_count == 0, "awake in a sensor" );
+	wall( s, ub_box( v2( 30, 0 ), v2( 1, 1 ) ) );
+	step( s, 1 );
+	CHECK( s->r.awake_count == 0, "awake in a sensor after a far change" );
+	s->scene.level_shape_count = 1;
+	step( s, 1 );
+	CHECK( contact_with( s, 0, UB_TRIGGER ) && contact_with( s, 0, UB_TRIGGER )->flags & UB_ENDED, "a removed sensor did not end" );
 	sim_free( s );
 }
 
@@ -1149,6 +1397,9 @@ int main( int argc, char **argv )
 	RUN( sliding_characters );
 	RUN( collide_is_symmetric );
 	RUN( bad_input_is_explained );
+	RUN( bad_bodies_are_left_out );
+	RUN( stepping_up );
+	RUN( editing_the_level );
 	RUN( random_scenes_survive );
 	printf( "%d checks, %d failed\n", checks, failures );
 	return failures != 0;
