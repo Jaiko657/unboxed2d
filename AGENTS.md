@@ -15,4 +15,6 @@ Rules for changes:
 - Add a test in `tests/test.c` for each behaviour promised in the header.
 - Branch from `develop`, not `main`.
 
+`tests/numbers.c` runs with floats and with `UB_DOUBLE`, and `tests/macros.sh` checks what the stream macros accept.
+
 Check with `make test` and `python3 docs/check_snippets.py`. Run one test with `build/test part_of_its_name`.

@@ -3,7 +3,7 @@ FLAGS = -std=c11 $(CFLAGS)
 OUT = build
 EXAMPLES = ecs_platformer pool_table no_simulation
 
-all: $(EXAMPLES:%=$(OUT)/%) $(OUT)/test
+all: $(EXAMPLES:%=$(OUT)/%) $(OUT)/test $(OUT)/numbers_float $(OUT)/numbers_double
 
 $(OUT)/%: examples/%.c unboxed2d.c unboxed2d.h box2d_math.inl | $(OUT)
 	$(CC) $(FLAGS) $< unboxed2d.c -lm -o $@
@@ -11,11 +11,21 @@ $(OUT)/%: examples/%.c unboxed2d.c unboxed2d.h box2d_math.inl | $(OUT)
 $(OUT)/test: tests/test.c unboxed2d.c unboxed2d.h box2d_math.inl | $(OUT)
 	$(CC) $(FLAGS) $< unboxed2d.c -lm -o $@
 
+$(OUT)/numbers_float: tests/numbers.c unboxed2d.c unboxed2d.h box2d_math.inl | $(OUT)
+	$(CC) $(FLAGS) $< unboxed2d.c -lm -o $@
+
+$(OUT)/numbers_double: tests/numbers.c unboxed2d.c unboxed2d.h box2d_math.inl | $(OUT)
+	$(CC) $(FLAGS) -DUB_DOUBLE $< unboxed2d.c -lm -o $@
+
 $(OUT):
 	mkdir -p $(OUT)
 
 test: all
 	$(OUT)/test
+	$(OUT)/numbers_float > $(OUT)/float.txt || { cat $(OUT)/float.txt; exit 1; }
+	$(OUT)/numbers_double > $(OUT)/double.txt || { cat $(OUT)/double.txt; exit 1; }
+	cmp $(OUT)/float.txt $(OUT)/double.txt
+	CC="$(CC)" CXX="$(CXX)" tests/macros.sh
 	for e in $(EXAMPLES); do echo "== $$e"; $(OUT)/$$e || exit 1; done
 
 # Needs a checkout of Box2D and a build of it.

@@ -9,6 +9,8 @@ Check `status`, and print `problem` whenever it is set.
 | What you see | Likely cause |
 |---|---|
 | Nothing moves | `status` is not `UB_OK`, `bodies.count` is 0, or gravity is not set |
+| "position does not look like two floats" or "radius is not a float" | The stream points at the wrong member, or your numbers are doubles. See [Wrong types](./your-data#wrong-types) |
+| "undefined reference to `ub_step_double`" | `UB_DOUBLE` is defined for your game but not for `unboxed2d.c` |
 | One thing is frozen and others pass through it | It was skipped. See `skipped_bodies` and `problem` |
 | A character stops at tiny ledges | Give it a `step_up` |
 | Things never turn over | No `angle` or `spin` stream |

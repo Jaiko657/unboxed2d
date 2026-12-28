@@ -1051,6 +1051,122 @@ static void bad_input_is_explained( void )
 	sim_free( s );
 }
 
+static void only_the_right_types( void )
+{
+	/* x and y can be anywhere in a struct, and in either order. */
+	typedef struct { double score; float y; int hp; float vx, x; char name[7]; struct { float side, up; } speed; } Enemy;
+	Sim *s = stack( 3 );
+	Enemy enemies[3];
+	memset( enemies, 0x5a, sizeof enemies );
+	for ( int i = 0; i < 3; ++i )
+	{
+		enemies[i].x = s->t[i].pos.x;
+		enemies[i].y = s->t[i].pos.y;
+		enemies[i].speed.side = enemies[i].speed.up = 0;
+	}
+	Enemy before = enemies[2];
+	Sim *other = stack( 3 ); /* for everything but position and velocity */
+	ub_scene scene = other->scene;
+	scene.bodies.count = 3;
+	scene.bodies.position = UB_FIELD_XY( enemies, x, y );
+	scene.bodies.velocity = UB_FIELD_XY( enemies, speed.side, speed.up );
+	static double memory[16 * 1024];
+	step( s, 100 );
+	for ( int i = 0; i < 100; ++i )
+	{
+		ub_result r = ub_step( memory, sizeof memory, &scene, DT );
+		CHECK( r.status == UB_OK, "%s", r.problem );
+	}
+	for ( int i = 0; i < 3; ++i )
+		CHECK( enemies[i].x == s->t[i].pos.x && enemies[i].y == s->t[i].pos.y && enemies[i].speed.up == s->t[i].vel.y, "enemy %d differs", i );
+	before.x = enemies[2].x;
+	before.y = enemies[2].y;
+	before.speed = enemies[2].speed;
+	CHECK( memcmp( &before, enemies + 2, sizeof before ) == 0, "something else in the struct was written" );
+	sim_free( other );
+
+	/* Everything a macro can tell is wrong is refused, by name. */
+	static float f[20];
+	static double d[20];
+	static int32_t whole[20];
+	static uint32_t u[20];
+	static uint64_t u64s[20];
+	static uint8_t bytes[80];
+	static struct { double x, y; } doubles[4];
+	static struct { double x, y, z; } doubles3[4];
+	static struct { float x, y, z; } floats3[4];
+	static struct { float x, y, z, w; } floats4[4];
+	static struct { float x, y; } floats2[4];
+	static float pairs[4][2];
+	static ub_shape shapes[4];
+	static ub_surface surfaces[4];
+	bool kinds = UB_ARRAY( f ).kind != 0;         /* false on compilers that cannot tell */
+	bool aligned = UB_ARRAY( floats2 ).kind == 4 && UB_ARRAY( doubles ).kind == 8;
+	Thing saved[3];
+	memcpy( saved, s->t, sizeof saved );
+	scene = s->scene;
+#define REFUSED( when, member, ... )                                                                                   \
+	do                                                                                                                 \
+	{                                                                                                                  \
+		ub_scene t = scene;                                                                                            \
+		t.bodies.member = __VA_ARGS__;                                                                                 \
+		if ( !( when ) ) break;                                                                                        \
+		ub_result r = ub_step( s->mem, s->bytes, &t, DT );                                                             \
+		CHECK( r.status == UB_BAD_INPUT && r.problem && strncmp( r.problem, #member, strlen( #member ) ) == 0,         \
+		       "%s = %s: %s", #member, #__VA_ARGS__, r.problem ? r.problem : "accepted" );                             \
+	} while ( 0 )
+#define ACCEPTED( member, ... )                                                                                        \
+	do                                                                                                                 \
+	{                                                                                                                  \
+		ub_scene t = scene;                                                                                            \
+		t.bodies.member = __VA_ARGS__;                                                                                 \
+		static double m[16 * 1024];                                                                                    \
+		memset( m, 0, sizeof m );                                                                                      \
+		ub_result r = ub_find_contacts( m, sizeof m, &t, DT );                                                         \
+		CHECK( r.status == UB_OK, "%s = %s: %s", #member, #__VA_ARGS__, r.problem );                                   \
+	} while ( 0 )
+	REFUSED( true, position, UB_ARRAY( f ) );     /* the y is missing */
+	REFUSED( kinds, position, UB_ARRAY( whole ) );
+	REFUSED( kinds, velocity, UB_FIELD( doubles, x ) );
+	REFUSED( aligned, position, UB_ARRAY( doubles ) );
+	REFUSED( aligned, velocity, UB_ARRAY( doubles3 ) );
+	REFUSED( aligned, half_size, UB_ALL( doubles ) );
+	REFUSED( kinds, force, UB_FIELD( s->t, id ) );
+	REFUSED( kinds, angle, UB_ARRAY( d ) );
+	REFUSED( kinds, spin, UB_ARRAY( u ) );
+	REFUSED( kinds, radius, UB_ALL( whole ) );
+	REFUSED( kinds, step_up, UB_ALL( d ) );
+	REFUSED( true, mass, UB_ARRAY( bytes ) );
+	REFUSED( kinds, id, UB_ARRAY( f ) );
+	REFUSED( kinds, id, UB_ARRAY( u64s ) );
+	REFUSED( true, generation, UB_ARRAY( bytes ) );
+	REFUSED( true, flags, UB_ARRAY( bytes ) );
+	REFUSED( true, surface, UB_ARRAY( f ) );
+	REFUSED( true, shape, UB_ARRAY( surfaces ) );
+	CHECK( memcmp( saved, s->t, sizeof saved ) == 0, "a refused step moved something" );
+
+	ACCEPTED( position, UB_ARRAY( floats2 ) );
+	ACCEPTED( position, UB_ARRAY( floats3 ) );
+	ACCEPTED( position, UB_ARRAY( floats4 ) );
+	ACCEPTED( position, UB_ARRAY( pairs ) );
+	ACCEPTED( position, UB_FIELD( floats4, x ) );  /* y follows it */
+	ACCEPTED( position, UB_FIELD_XY( floats3, x, z ) );
+	ACCEPTED( position, UB_XY( f, f + 10 ) );
+	ACCEPTED( position, UB_STREAM( f, 8, 0 ) );
+	ACCEPTED( half_size, UB_ALL( f ) );
+	ACCEPTED( radius, UB_ALL( f ) );
+	ACCEPTED( angle, UB_FIELD( floats3, z ) );
+	ACCEPTED( flags, UB_ARRAY( whole ) );
+	ACCEPTED( shape, UB_ARRAY( shapes ) );
+	ACCEPTED( surface, UB_ARRAY( surfaces ) );
+	ACCEPTED( surface, UB_FIELD( shapes, surface ) );
+	/* A query says no as well. */
+	ub_space space;
+	scene.bodies.position = UB_ARRAY( f );
+	CHECK( !ub_space_build_bodies( &space, memory, sizeof memory, &scene ), "a query took it" );
+	sim_free( s );
+}
+
 static void bad_bodies_are_left_out( void )
 {
 	for ( int kind = 0; kind < 4; ++kind )
@@ -1397,6 +1513,7 @@ int main( int argc, char **argv )
 	RUN( sliding_characters );
 	RUN( collide_is_symmetric );
 	RUN( bad_input_is_explained );
+	RUN( only_the_right_types );
 	RUN( bad_bodies_are_left_out );
 	RUN( stepping_up );
 	RUN( editing_the_level );

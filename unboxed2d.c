@@ -965,25 +965,37 @@ typedef struct motion { b2Vec2 v; float w; float pad; b2Vec2 dp; b2Rot dq; } mot
 
 static const void *stream_at( ub_stream s, int i ) { return (const char *)s.at + (ptrdiff_t)i * s.stride; }
 
+static float load( const void *p )
+{
+	ub_real x;
+	memcpy( &x, p, sizeof x );
+#ifdef UB_DOUBLE
+	if ( x > FLT_MAX || x < -FLT_MAX ) return INFINITY; /* converting it is undefined */
+#endif
+	return (float)x;
+}
+
+static void store( void *p, float value )
+{
+	ub_real x = value;
+	memcpy( p, &x, sizeof x );
+}
+
 static void read2( ub_stream s, int i, float out[2] )
 {
 	const char *x = stream_at( s, i );
-	memcpy( out, x, 4 );
-	memcpy( out + 1, s.y ? (const char *)s.y + (ptrdiff_t)i * s.stride : x + 4, 4 );
+	out[0] = load( x );
+	out[1] = load( s.y ? (const char *)s.y + (ptrdiff_t)i * s.stride : x + sizeof( ub_real ) );
 }
 
 static void write2( ub_stream s, int i, float x, float y )
 {
 	char *p = (char *)s.at + (ptrdiff_t)i * s.stride;
-	memcpy( p, &x, 4 );
-	memcpy( s.y ? (char *)s.y + (ptrdiff_t)i * s.stride : p + 4, &y, 4 );
+	store( p, x );
+	store( s.y ? (char *)s.y + (ptrdiff_t)i * s.stride : p + sizeof( ub_real ), y );
 }
 
-static float read1( ub_stream s, int i, float otherwise )
-{
-	if ( s.at ) memcpy( &otherwise, stream_at( s, i ), 4 );
-	return otherwise;
-}
+static float read1( ub_stream s, int i, float otherwise ) { return s.at ? load( stream_at( s, i ) ) : otherwise; }
 
 static u32 read_u32( ub_stream s, int i, u32 otherwise )
 {
@@ -991,7 +1003,87 @@ static u32 read_u32( ub_stream s, int i, u32 otherwise )
 	return otherwise;
 }
 
-static void write1( ub_stream s, int i, float x ) { memcpy( (char *)s.at + (ptrdiff_t)i * s.stride, &x, 4 ); }
+static void write1( ub_stream s, int i, float x ) { store( (char *)s.at + (ptrdiff_t)i * s.stride, x ); }
+
+/* Does a stream point at the right type of thing? This only refuses what cannot
+   be right. A struct that starts with the right thing is fine. */
+#ifdef UB_DOUBLE
+#define REAL "double"
+enum { REAL_KIND = 'd' };
+#else
+#define REAL "float"
+enum { REAL_KIND = 'f' };
+#endif
+enum { REAL_SIZE = sizeof( ub_real ) };
+
+static bool is_number( ub_stream s ) { return s.kind == 'f' || s.kind == 'd' || s.kind == 'i'; }
+
+static bool wrong_number( ub_stream s ) { return s.at && is_number( s ) && s.kind != REAL_KIND; }
+
+static bool wrong_real( ub_stream s )
+{
+	if ( !s.at || !s.size ) return false;
+	/* A struct as big and as aligned as a pointer has no float in it. */
+	return wrong_number( s ) || s.size < REAL_SIZE || ( REAL_SIZE == 4 && s.kind == 8 && s.size == 8 );
+}
+
+static bool wrong_pair( ub_stream s )
+{
+	if ( !s.at || !s.size || s.y || is_number( s ) ) return wrong_number( s );
+	struct with_double { char c; double d; };
+	bool of_floats = s.kind == 4 && offsetof( struct with_double, d ) == 8;
+	bool of_doubles = s.kind == 8 && ( s.size == 16 || s.size == 24 );
+	return s.size < 2 * REAL_SIZE || ( REAL_SIZE == 4 ? of_doubles : of_floats );
+}
+
+static bool lone_number( ub_stream s )
+{
+	return s.at && !s.y && s.stride != 0 && s.stride < 2 * REAL_SIZE && s.stride > -2 * REAL_SIZE;
+}
+
+static bool wrong_u32( ub_stream s )
+{
+	return s.at && s.size && ( s.kind == 'f' || s.kind == 'd' || s.size < 4 || ( s.kind == 'i' && s.size != 4 ) );
+}
+
+static bool wrong_struct( ub_stream s, size_t size )
+{
+	return s.at && s.size && ( is_number( s ) || (size_t)s.size < size );
+}
+
+static const char *wrong_type( const ub_bodies *b )
+{
+#define PAIR( name )                                                                                                   \
+	if ( lone_number( b->name ) ) return #name " needs a y as well as an x. Use UB_XY or UB_FIELD_XY";                 \
+	if ( wrong_pair( b->name ) ) return #name " does not look like two " REAL "s. Use UB_FIELD_XY to name x and y, "   \
+	                                    "and see UB_DOUBLE if they are doubles"
+#define NUMBER( name ) \
+	if ( wrong_real( b->name ) ) return #name " is not a " REAL ". See UB_DOUBLE if your numbers are doubles"
+#define WHOLE( name ) \
+	if ( wrong_u32( b->name ) ) return #name " is not a uint32_t"
+	PAIR( position );
+	PAIR( velocity );
+	PAIR( half_size );
+	PAIR( force );
+	NUMBER( angle );
+	NUMBER( spin );
+	NUMBER( radius );
+	NUMBER( mass );
+	NUMBER( torque );
+	NUMBER( gravity_scale );
+	NUMBER( drag );
+	NUMBER( spin_drag );
+	NUMBER( step_up );
+	WHOLE( id );
+	WHOLE( generation );
+	WHOLE( flags );
+	if ( wrong_struct( b->shape, sizeof( ub_shape ) ) ) return "shape is not a ub_shape";
+	if ( wrong_struct( b->surface, sizeof( ub_surface ) ) ) return "surface is not a ub_surface";
+	return NULL;
+#undef PAIR
+#undef NUMBER
+#undef WHOLE
+}
 
 static u32 hash_name( u64 name )
 {
@@ -1064,6 +1156,8 @@ static bool gather( gathered *g, arena *a, const ub_scene *scene, float to_m )
 	if ( in->count > 1 && ( in->position.stride == 0 || in->velocity.stride == 0 || ( in->angle.at && in->angle.stride == 0 ) ||
 	                        ( in->spin.at && in->spin.stride == 0 ) ) )
 		FAIL( "a stream that gets written has a stride of 0, so all bodies would share it", 0 );
+	const char *mistake = wrong_type( in );
+	if ( mistake ) FAIL( mistake, 0 );
 
 	g->bodies = TAKE( a, body, in->count + 1 );
 	bool mapped = map_make( &g->map, a, in->count );
