@@ -46,13 +46,69 @@
 extern "C" {
 #endif
 
-#define UB_VERSION "0.2.0"
+#define UB_VERSION "0.3.0"
 
 #ifndef UB_API
 #define UB_API
 #endif
 
 typedef struct ub_vec2 { float x, y; } ub_vec2;
+
+/* The numbers in your own arrays are floats. If they are doubles, define
+   UB_DOUBLE for the whole build, this library included. Only streams change:
+   ub_vec2, shapes and the maths inside stay float, so it adds no precision. */
+#ifdef UB_DOUBLE
+typedef double ub_real;
+/* So that a game and a library built differently fail to link. */
+#define ub_step ub_step_double
+#define ub_find_contacts ub_find_contacts_double
+#define ub_solve ub_solve_double
+#define ub_space_build_bodies ub_space_build_bodies_double
+#else
+typedef float ub_real;
+#endif
+
+/* What the stream macros further down are made of. UB_KIND says what type a
+   value has: 'f' float, 'd' double, 'i' whole number, otherwise its alignment,
+   or 0 where the compiler cannot tell. */
+#define UB_REALS( p ) ( 1 ? ( p ) : (ub_real *)0 )
+#define UB_STREAM_OF( p, stride, y, value ) UB_STREAM_MAKE( p, stride, y, sizeof( value ), UB_KIND( value ) )
+#ifdef __cplusplus
+#define UB_STREAM_MAKE( p, stride, y, size, kind ) \
+	ub_stream{ (void *)( p ), (int)( stride ), (void *)( y ), (int)( size ), (int)( kind ) }
+#define UB_KIND( value ) ub_kind_of( (decltype( &( value ) ))0 )
+extern "C++" {
+template <class T> constexpr int ub_kind_of( const volatile T * ) { return (int)alignof( T ); }
+constexpr int ub_kind_of( const volatile float * ) { return 'f'; }
+constexpr int ub_kind_of( const volatile double * ) { return 'd'; }
+constexpr int ub_kind_of( const volatile bool * ) { return 'i'; }
+constexpr int ub_kind_of( const volatile char * ) { return 'i'; }
+constexpr int ub_kind_of( const volatile signed char * ) { return 'i'; }
+constexpr int ub_kind_of( const volatile unsigned char * ) { return 'i'; }
+constexpr int ub_kind_of( const volatile short * ) { return 'i'; }
+constexpr int ub_kind_of( const volatile unsigned short * ) { return 'i'; }
+constexpr int ub_kind_of( const volatile int * ) { return 'i'; }
+constexpr int ub_kind_of( const volatile unsigned int * ) { return 'i'; }
+constexpr int ub_kind_of( const volatile long * ) { return 'i'; }
+constexpr int ub_kind_of( const volatile unsigned long * ) { return 'i'; }
+constexpr int ub_kind_of( const volatile long long * ) { return 'i'; }
+constexpr int ub_kind_of( const volatile unsigned long long * ) { return 'i'; }
+}
+#else
+#define UB_STREAM_MAKE( p, stride, y, size, kind ) \
+	( ub_stream ){ (void *)( p ), (int)( stride ), (void *)( y ), (int)( size ), (int)( kind ) }
+#if defined( __clang__ ) || ( defined( __GNUC__ ) && __GNUC__ >= 5 )
+#define UB_KIND( value ) __extension__ UB_KIND_OR( value, __alignof__( __typeof__( value ) ) )
+#elif defined( __STDC_VERSION__ ) && __STDC_VERSION__ >= 201112L
+#define UB_KIND( value ) UB_KIND_OR( value, 0 )
+#else
+#define UB_KIND( value ) 0
+#endif
+#define UB_KIND_OR( value, other ) \
+	_Generic( ( value ), float: 'f', double: 'd', _Bool: 'i', char: 'i', signed char: 'i', unsigned char: 'i', \
+	          short: 'i', unsigned short: 'i', int: 'i', unsigned int: 'i', long: 'i', unsigned long: 'i', \
+	          long long: 'i', unsigned long long: 'i', default: (int)( other ) )
+#endif
 
 /* ------------------------------------------------------------------ shapes */
 
@@ -133,18 +189,26 @@ UB_API ub_mass_info ub_mass( const ub_shape *shapes, int count, float units_per_
 /* Where one property of every body lives: a pointer to the first and the gap in
    bytes to the next. That covers arrays of structs, structs of arrays and ECS
    components. A gap of 0 gives every body the same value.
-   For x,y pairs, set y as well if your xs and ys are in separate arrays. */
-typedef struct ub_stream { void *at; int stride; void *y; } ub_stream;
+   For x,y pairs, y is where the first y is. NULL means straight after x.
+   The macros fill in size and kind, so that a step can refuse data of the wrong
+   type and say so in ub_result.problem. Leave them 0 to skip that. */
+typedef struct ub_stream { void *at; int stride; void *y; int size, kind; } ub_stream;
 
-#ifdef __cplusplus
-#define UB_STREAM( p, s, y ) ub_stream{ (void *)( p ), (int)( s ), (void *)( y ) }
-#else
-#define UB_STREAM( p, s, y ) ( ub_stream ){ (void *)( p ), (int)( s ), (void *)( y ) }
-#endif
-#define UB_ARRAY( array )          UB_STREAM( ( array ), sizeof *( array ), 0 )
-#define UB_FIELD( array, member )  UB_STREAM( &( array )->member, sizeof *( array ), 0 )
-#define UB_XY( xs, ys )            UB_STREAM( ( xs ), sizeof *( xs ), ( ys ) )
-#define UB_ALL( pointer )          UB_STREAM( ( pointer ), 0, 0 )
+/* UB_ARRAY     an array of the values themselves
+   UB_FIELD     a member of an array of structs
+   UB_FIELD_XY  the same for x,y pairs, naming both. They can be anywhere in the
+                struct: UB_FIELD_XY( crates, x, y ), or ( crates, pos.x, pos.y ).
+                The compiler complains if either is not a ub_real
+   UB_XY        an array of xs and another of ys, checked in the same way
+   UB_ALL       one value for every body
+   UB_STREAM    anything else, by hand and with nothing checked */
+#define UB_ARRAY( array )          UB_STREAM_OF( ( array ), sizeof *( array ), 0, *( array ) )
+#define UB_FIELD( array, member )  UB_STREAM_OF( &( array )->member, sizeof *( array ), 0, ( array )->member )
+#define UB_FIELD_XY( array, member_x, member_y ) \
+	UB_STREAM_OF( UB_REALS( &( array )->member_x ), sizeof *( array ), UB_REALS( &( array )->member_y ), ( array )->member_x )
+#define UB_XY( xs, ys )            UB_STREAM_OF( UB_REALS( xs ), sizeof *( xs ), UB_REALS( ys ), *( xs ) )
+#define UB_ALL( pointer )          UB_STREAM_OF( ( pointer ), 0, 0, *( pointer ) )
+#define UB_STREAM( p, stride, y )  UB_STREAM_MAKE( p, stride, y, 0, 0 )
 
 /* How contacts, joints and queries name a body: its id in the low half and its
    generation in the high half. */
@@ -170,12 +234,14 @@ typedef struct ub_bodies {
 	   half of a sparse set, or the result of an ECS query. */
 	const uint32_t *list;
 
-	/* Read and written. position and velocity are required. Without angle and
+	/* A number means a ub_real, which is a float unless you define UB_DOUBLE.
+
+	   Read and written. position and velocity are required. Without angle and
 	   spin nothing turns, which is all a game made of upright boxes needs. */
-	ub_stream position;      /* float x, y */
-	ub_stream velocity;      /* float x, y. Of the centre of mass */
-	ub_stream angle;         /* float, radians. Never wrapped */
-	ub_stream spin;          /* float, radians per second */
+	ub_stream position;      /* x, y */
+	ub_stream velocity;      /* x, y. Of the centre of mass */
+	ub_stream angle;         /* number, radians. Never wrapped */
+	ub_stream spin;          /* number, radians per second */
 
 	/* Everything below is only read, and optional. */
 	ub_stream id;            /* uint32_t. Default: the index in your arrays */
@@ -184,18 +250,18 @@ typedef struct ub_bodies {
 	ub_stream flags;         /* uint32_t */
 
 	/* A body can have any of these, and parts in the scene as well. */
-	ub_stream half_size;     /* float x, y: a box around the position */
-	ub_stream radius;        /* float: a circle, or rounds the box */
+	ub_stream half_size;     /* x, y: a box around the position */
+	ub_stream radius;        /* number: a circle, or rounds the box */
 	ub_stream shape;         /* ub_shape */
 	ub_stream surface;       /* ub_surface for half_size and radius */
 
-	ub_stream mass;          /* float kg. Default: from area and density */
-	ub_stream force;         /* float x, y. Applied for the whole step */
-	ub_stream torque;        /* float */
-	ub_stream gravity_scale; /* float. Default 1 */
-	ub_stream drag;          /* float. Slows movement, per second */
-	ub_stream spin_drag;     /* float */
-	ub_stream step_up;       /* float. While it stands on something, walls and
+	ub_stream mass;          /* number, kg. Default: from area and density */
+	ub_stream force;         /* x, y. Applied for the whole step */
+	ub_stream torque;        /* number */
+	ub_stream gravity_scale; /* number. Default 1 */
+	ub_stream drag;          /* number. Slows movement, per second */
+	ub_stream spin_drag;     /* number */
+	ub_stream step_up;       /* number. While it stands on something, walls and
 	                            still bodies up to this high do not stop it. It
 	                            climbs them. Up is against gravity. Default 0 */
 } ub_bodies;

@@ -51,6 +51,13 @@ jobs:
         run: >
           grep -o 'RUN( [a-z_]\{2,\} )' tests/test.c | awk '{print $2}' |
           xargs -P 4 -I {} sh -c 'qemu-ppc -cpu 750 ./test {} || { echo "failed: {}"; exit 1; }'
+      - name: Numbers in floats and in doubles
+        run: |
+          for double in "" -DUB_DOUBLE; do
+            powerpc-linux-gnu-gcc -mcpu=750 -std=c99 -O2 -static $double tests/numbers.c unboxed2d.c -lm -o numbers
+            qemu-ppc -cpu 750 ./numbers > "numbers$double.txt" || { cat "numbers$double.txt"; exit 1; }
+          done
+          cmp numbers.txt numbers-DUB_DOUBLE.txt
 
   # These cost more minutes on a private repository, so only for main and releases.
   desktop:
@@ -66,3 +73,6 @@ jobs:
       - run: cmake -B build -DCMAKE_BUILD_TYPE=Release
       - run: cmake --build build --config Release
       - run: ctest --test-dir build -C Release --output-on-failure
+      - run: cmake -B build-double -DCMAKE_BUILD_TYPE=Release -DUB_DOUBLE=ON
+      - run: cmake --build build-double --config Release
+      - run: ctest --test-dir build-double -C Release --output-on-failure

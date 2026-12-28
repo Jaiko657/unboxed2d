@@ -2,6 +2,14 @@
 
 Versions follow [Semantic Versioning](https://semver.org). Before 1.0 the API may change in any minor version, and each change is listed here.
 
+## 0.3.0
+
+- New `UB_FIELD_XY( array, x, y )` names both halves of a pair, so they can be anywhere in your struct.
+- Wrong types are caught. `UB_FIELD_XY` and `UB_XY` are checked by the compiler. The other macros record the type, and a step refuses one that cannot be right with `UB_BAD_INPUT` and a `problem` that names the stream.
+- New `UB_DOUBLE`, for games that keep their numbers in doubles. Define it for the whole build.
+
+Existing macros are used as before. `ub_stream` has two more members, so rebuild everything that includes the header.
+
 ## 0.2.0
 
 - New `step_up` stream: a body standing on something climbs ledges up to that high instead of stopping.

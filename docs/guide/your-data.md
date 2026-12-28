@@ -4,18 +4,49 @@ description: Streams. How to point the library at arrays of structs, structs of 
 
 # Your data
 
-A stream is a pointer to the first value and the gap in bytes to the next. Four macros make them.
+A stream is a pointer to the first value and the gap in bytes to the next. A macro makes one for each way of keeping data.
 
 | Your data | Macro |
 |---|---|
 | An array of structs | `UB_FIELD( crates, pos )` |
+| The same, with x and y as separate members | `UB_FIELD_XY( enemies, x, y )` |
 | One array per component | `UB_ARRAY( positions )` |
 | Separate arrays of x and y | `UB_XY( xs, ys )` |
 | One value for every body | `UB_ALL( &gravity_scale )` |
 
 `position` and `velocity` are required. Everything else is optional, and leaving it out means the default. They are all listed under [`ub_bodies`](/reference/bodies#ub-bodies).
 
-`float x, y` pairs can be any type of yours that is two floats in a row.
+## x and y
+
+A pair can be any type of yours that starts with two floats in a row, such as your own vector type. If yours are not next to each other, or you want the compiler to check them, name both.
+
+```c
+typedef struct { int hp; float y; char name[20]; float x; ub_vec2 speed; } Enemy;
+static Enemy enemies[100];
+
+scene.bodies.position = UB_FIELD_XY( enemies, x, y );
+scene.bodies.velocity = UB_FIELD_XY( enemies, speed.x, speed.y );
+```
+
+This works for an array of vectors as well: `UB_FIELD_XY( positions, x, y )`.
+
+## Wrong types
+
+`UB_FIELD_XY` and `UB_XY` are checked by the compiler. A member of the wrong type is a warning in most C compilers and an error in C++.
+
+The other macros note the type they were given, and `ub_step` refuses one that cannot be right. It returns `UB_BAD_INPUT`, moves nothing and says why in `problem`, for example "radius is not a float".
+
+Neither can tell that you named the wrong float. MSVC compiling C without `/std:c11` only lets the step check sizes, so prefer `UB_FIELD_XY` there. `UB_STREAM` is not checked at all.
+
+## Doubles
+
+Streams hold 32-bit floats. If your numbers are doubles, define `UB_DOUBLE` for the whole build, so for your game and `unboxed2d.c` alike. With CMake, set the option `UB_DOUBLE` to `ON`. If the two disagree, the game does not link.
+
+- It applies to every number in a stream: `position`, `angle`, `radius`, `mass` and the rest. You cannot mix the two.
+- `ub_vec2`, shapes, joints and queries stay float, so your doubles need a vector type of your own.
+- It saves you copying. It does not add precision, because the physics works in floats. What it moves is written back rounded to a float.
+
+Fixed-point numbers are not supported.
 
 ## Arrays of structs
 
