@@ -13,14 +13,46 @@
 #include "unboxed2d.h"
 
 #include <float.h>
-#include <math.h>
 #include <stdbool.h>
+
+/* Everything used from the standard library. Define your own to replace any. If
+   you replace all of a group, its header is not included. */
+#if !defined( UB_SQRTF ) || !defined( UB_SINF ) || !defined( UB_COSF ) || !defined( UB_ATAN2F )
+#include <math.h>
+#endif
+#if !defined( UB_MEMCPY ) || !defined( UB_MEMMOVE ) || !defined( UB_MEMSET ) || !defined( UB_MEMCMP )
 #include <string.h>
+#endif
+#ifndef UB_SQRTF
+#define UB_SQRTF( x ) sqrtf( x )
+#endif
+#ifndef UB_SINF
+#define UB_SINF( x ) sinf( x )
+#endif
+#ifndef UB_COSF
+#define UB_COSF( x ) cosf( x )
+#endif
+#ifndef UB_ATAN2F
+#define UB_ATAN2F( y, x ) atan2f( y, x )
+#endif
+#ifndef UB_MEMCPY
+#define UB_MEMCPY( to, from, bytes ) memcpy( to, from, bytes )
+#endif
+#ifndef UB_MEMMOVE
+#define UB_MEMMOVE( to, from, bytes ) memmove( to, from, bytes )
+#endif
+#ifndef UB_MEMSET
+#define UB_MEMSET( to, value, bytes ) memset( to, value, bytes )
+#endif
+#ifndef UB_MEMCMP
+#define UB_MEMCMP( a, b, bytes ) memcmp( a, b, bytes )
+#endif
 
 #if defined( __GNUC__ ) || defined( __clang__ )
 #pragma GCC diagnostic push
 #pragma GCC diagnostic ignored "-Wunused-function"
 #pragma GCC diagnostic ignored "-Wunused-parameter"
+#pragma GCC diagnostic ignored "-Wconversion"
 #endif
 #if defined( __GNUC__ ) && !defined( __clang__ )
 /* Proxies are copied whole, including points past their count. */
@@ -47,8 +79,15 @@ typedef uint64_t u64;
 
 static b2Vec2 V( ub_vec2 v, float k ) { return ( b2Vec2 ){ v.x * k, v.y * k }; }
 static ub_vec2 U( b2Vec2 v, float k ) { return ( ub_vec2 ){ v.x * k, v.y * k }; }
-static b2Rot turn( float angle ) { return ( b2Rot ){ cosf( angle ), sinf( angle ) }; }
-static bool finite2( b2Vec2 v ) { return isfinite( v.x ) && isfinite( v.y ); }
+static b2Rot turn( float angle ) { return ( b2Rot ){ UB_COSF( angle ), UB_SINF( angle ) }; }
+/* Looks at the bits, so that -ffast-math cannot remove it. */
+static bool finite1( float x )
+{
+	u32 bits;
+	UB_MEMCPY( &bits, &x, 4 );
+	return ( bits & 0x7f800000u ) != 0x7f800000u;
+}
+static bool finite2( b2Vec2 v ) { return finite1( v.x ) && finite1( v.y ); }
 
 static u32 hash_words( u32 h, const void *data, int words )
 {
@@ -56,7 +95,7 @@ static u32 hash_words( u32 h, const void *data, int words )
 	for ( int i = 0; i < words; ++i, p += 4 )
 	{
 		u32 w;
-		memcpy( &w, p, 4 );
+		UB_MEMCPY( &w, p, 4 );
 		h = ( h ^ w ) * 0x9E3779B1u;
 		h ^= h >> 15;
 	}
@@ -161,11 +200,11 @@ typedef struct item
 
 static bool chained( const item *it ) { return ( it->surface.flags & UB_CHAIN ) != 0; }
 static bool sensor( const item *it ) { return ( it->surface.flags & UB_SENSOR ) != 0; }
-static bool one_way( const item *it ) { return it->surface.one_way.x != 0 || it->surface.one_way.y != 0; }
+static bool one_way_pair( const item *it ) { return it->surface.one_way.x != 0 || it->surface.one_way.y != 0; }
 
 static bool make_item( item *it, const ub_shape *shape, float to_m )
 {
-	memset( it, 0, sizeof *it );
+	UB_MEMSET( it, 0, sizeof *it );
 	int n = shape->count;
 	if ( n < 1 || n > UB_MAX_POINTS || !( shape->radius >= 0 ) ) return false;
 	b2Vec2 p[UB_MAX_POINTS];
@@ -195,7 +234,7 @@ static bool make_item( item *it, const ub_shape *shape, float to_m )
 			if ( !( b2Cross( e, f ) > 0 ) || b2LengthSquared( e ) < 1e-8f ) convex = false;
 		}
 		b2Hull hull = { { { 0 } }, n };
-		memcpy( hull.points, p, sizeof p[0] * (size_t)n );
+		UB_MEMCPY( hull.points, p, sizeof p[0] * (size_t)n );
 		if ( !convex ) hull = b2ComputeHull( p, n );
 		if ( hull.count < 3 ) return false;
 		it->hull = b2MakePolygon( &hull, radius );
@@ -224,7 +263,7 @@ static bool make_item( item *it, const ub_shape *shape, float to_m )
 		it->ghost[1] = V( shape->points[3], to_m );
 	}
 	else it->surface.flags &= ~(u32)UB_CHAIN;
-	if ( one_way( it ) )
+	if ( one_way_pair( it ) )
 	{
 		b2Vec2 w = b2Normalize( V( it->surface.one_way, 1 ) );
 		it->surface.one_way = U( w, 1 );
@@ -251,7 +290,7 @@ static float item_reach( const item *it, b2Vec2 from )
 {
 	float d = 0;
 	for ( int i = 0; i < it->hull.count; ++i ) d = b2MaxFloat( d, b2DistanceSquared( it->hull.vertices[i], from ) );
-	return sqrtf( d ) + it->hull.radius;
+	return UB_SQRTF( d ) + it->hull.radius;
 }
 
 static b2AABB hull_box( const b2Polygon *h, b2Transform xf )
@@ -342,10 +381,10 @@ typedef struct touch
 	u32 id[2];
 } touch;
 
-static touch collide( const item *a, b2Transform xa, const item *b, b2Transform xb )
+static touch collide_shapes( const item *a, b2Transform xa, const item *b, b2Transform xb )
 {
 	touch t;
-	memset( &t, 0, sizeof t );
+	UB_MEMSET( &t, 0, sizeof t );
 	/* Box2D has one function per pair of shape types, in a fixed order. */
 	bool swap = !chained( a ) && ( chained( b ) || b->hull.count > a->hull.count );
 	if ( a->hull.count >= 3 && b->hull.count >= 3 ) swap = false;
@@ -385,7 +424,7 @@ ub_touch ub_collide( const ub_shape *a, ub_pose pa, const ub_shape *b, ub_pose p
 	item ia, ib;
 	if ( !make_item( &ia, a, 1 ) || !make_item( &ib, b, 1 ) ) return out;
 	b2Transform xa = { V( pa.at, 1 ), turn( pa.angle ) }, xb = { V( pb.at, 1 ), turn( pb.angle ) };
-	touch t = collide( &ia, xa, &ib, xb );
+	touch t = collide_shapes( &ia, xa, &ib, xb );
 	out.count = t.count;
 	out.normal = U( t.normal, 1 );
 	for ( int i = 0; i < t.count; ++i )
@@ -607,7 +646,7 @@ static bool space_finish( ub_space *space, arena *a, float upm, u32 stamp )
 
 static bool space_from_shapes( ub_space *space, arena *a, const ub_shape *shapes, int count, float upm )
 {
-	memset( space, 0, sizeof *space );
+	UB_MEMSET( space, 0, sizeof *space );
 	item *items = TAKE( a, item, count );
 	if ( a->full ) return false;
 	u32 stamp = 1;
@@ -650,7 +689,7 @@ static bool wanted( const item *it, const ub_filter *f )
 {
 	if ( sensor( it ) && !( f && f->sensors ) ) return false;
 	if ( !f ) return true;
-	if ( f->drop && one_way( it ) ) return false;
+	if ( f->drop && one_way_pair( it ) ) return false;
 	u32 layer = f->layer ? f->layer : 1, hits = f->hits ? f->hits : ~0u;
 	if ( ( it->surface.layer & hits ) == 0 || ( layer & it->surface.hits ) == 0 ) return false;
 	for ( int i = 0; i < f->ignore_count; ++i )
@@ -775,7 +814,7 @@ static bool sweep_space( const ub_space *s, const item *me, b2Vec2 from, b2Vec2 
 	{
 		const item *it = items + i;
 		if ( !wanted( it, filter ) ) continue;
-		if ( one_way( it ) )
+		if ( one_way_pair( it ) )
 		{
 			b2Vec2 up = V( it->surface.one_way, 1 );
 			b2Polygon point = { 0 };
@@ -798,7 +837,7 @@ static bool sweep_space( const ub_space *s, const item *me, b2Vec2 from, b2Vec2 
 			{
 				/* Already touching. That only stops us if we are pressing in. */
 				b2DistanceOutput d = distance_between( &it->hull, b2Transform_identity, &me->hull, b2Transform_identity );
-				touch t = collide( it, b2Transform_identity, me, b2Transform_identity );
+				touch t = collide_shapes( it, b2Transform_identity, me, b2Transform_identity );
 				out.normal = t.count > 0 ? t.normal : d.normal;
 				if ( b2Dot( motion, out.normal ) >= 0 && out.normal.x * out.normal.x + out.normal.y * out.normal.y > 0 ) continue;
 				out.point = d.pointA;
@@ -864,10 +903,10 @@ static b2Vec2 push_out( const ub_space *space, const item *me, b2Vec2 at, b2Rot 
 				const item *it = items + i;
 				if ( !wanted( it, filter ) ) continue;
 				xf.p = at;
-				if ( one_way( it ) &&
+				if ( one_way_pair( it ) &&
 				     one_way_depth( it, b2Transform_identity, &me->hull, xf, V( it->surface.one_way, 1 ) ) > 2 * SLOP )
 					continue;
-				touch t = collide( it, b2Transform_identity, me, xf );
+				touch t = collide_shapes( it, b2Transform_identity, me, xf );
 				float gap = 0;
 				for ( int k = 0; k < t.count; ++k ) gap = b2MinFloat( gap, t.gap[k] );
 				if ( gap >= -0.5f * SLOP ) continue;
@@ -931,7 +970,7 @@ ub_slide_result ub_slide( const ub_space *space, const ub_shape *shape, ub_pose 
 
 /* ================================================================== bodies */
 
-typedef struct body
+typedef struct mover
 {
 	u64 name;
 	int index;               /* in the caller's arrays */
@@ -958,19 +997,25 @@ typedef struct body
 	int parent;              /* union-find */
 	float in_pos[2], in_vel[2], in_angle, in_spin;  /* exactly what was read */
 	b2AABB reach;            /* where we expected it could get to */
-} body;
+} mover;
 
 /* The part the solver touches, as in Box2D. */
-typedef struct motion { b2Vec2 v; float w; float pad; b2Vec2 dp; b2Rot dq; } motion;
+typedef struct velocities { b2Vec2 v; float w; float pad; b2Vec2 dp; b2Rot dq; } velocities;
 
 static const void *stream_at( ub_stream s, int i ) { return (const char *)s.at + (ptrdiff_t)i * s.stride; }
 
 static float load( const void *p )
 {
 	ub_real x;
-	memcpy( &x, p, sizeof x );
+	UB_MEMCPY( &x, p, sizeof x );
 #ifdef UB_DOUBLE
-	if ( x > FLT_MAX || x < -FLT_MAX ) return INFINITY; /* converting it is undefined */
+	if ( x > FLT_MAX || x < -FLT_MAX ) /* converting it is undefined */
+	{
+		const u32 infinity = 0x7f800000u;
+		float f;
+		UB_MEMCPY( &f, &infinity, 4 );
+		return f;
+	}
 #endif
 	return (float)x;
 }
@@ -978,7 +1023,7 @@ static float load( const void *p )
 static void store( void *p, float value )
 {
 	ub_real x = value;
-	memcpy( p, &x, sizeof x );
+	UB_MEMCPY( p, &x, sizeof x );
 }
 
 static void read2( ub_stream s, int i, float out[2] )
@@ -999,7 +1044,7 @@ static float read1( ub_stream s, int i, float otherwise ) { return s.at ? load( 
 
 static u32 read_u32( ub_stream s, int i, u32 otherwise )
 {
-	if ( s.at ) memcpy( &otherwise, stream_at( s, i ), 4 );
+	if ( s.at ) UB_MEMCPY( &otherwise, stream_at( s, i ), 4 );
 	return otherwise;
 }
 
@@ -1107,11 +1152,11 @@ static bool map_make( name_map *m, arena *a, int count )
 	m->slots = TAKE( a, int, n );
 	m->mask = (u32)n - 1;
 	if ( a->full ) return false;
-	memset( m->slots, 0xff, sizeof( int ) * (size_t)n );
+	UB_MEMSET( m->slots, 0xff, sizeof( int ) * (size_t)n );
 	return true;
 }
 
-static int find_body( const name_map *m, const body *bodies, u64 name )
+static int find_body( const name_map *m, const mover *bodies, u64 name )
 {
 	for ( u32 h = hash_name( name );; ++h )
 	{
@@ -1124,7 +1169,7 @@ static int find_body( const name_map *m, const body *bodies, u64 name )
    that makes no sense fails. A body that makes no sense is only left out. */
 typedef struct gathered
 {
-	body *bodies;
+	mover *bodies;
 	int count;
 	item *items;
 	int item_count;
@@ -1148,7 +1193,7 @@ static int entry( const ub_bodies *b, int i ) { return b->list ? (int)b->list[i]
 static bool gather( gathered *g, arena *a, const ub_scene *scene, float to_m )
 {
 	const ub_bodies *in = &scene->bodies;
-	memset( g, 0, sizeof *g );
+	UB_MEMSET( g, 0, sizeof *g );
 #define FAIL( why, who ) do { g->problem = ( why ); g->bad = ( who ); return false; } while ( 0 )
 	if ( in->count < 0 || scene->part_count < 0 || scene->joint_count < 0 || scene->level_shape_count < 0 )
 		FAIL( "a count is negative", 0 );
@@ -1159,7 +1204,7 @@ static bool gather( gathered *g, arena *a, const ub_scene *scene, float to_m )
 	const char *mistake = wrong_type( in );
 	if ( mistake ) FAIL( mistake, 0 );
 
-	g->bodies = TAKE( a, body, in->count + 1 );
+	g->bodies = TAKE( a, mover, in->count + 1 );
 	bool mapped = map_make( &g->map, a, in->count );
 	int *part_next = TAKE( a, int, scene->part_count + 1 );
 	int *part_head = TAKE( a, int, in->count + 1 );
@@ -1172,8 +1217,8 @@ static bool gather( gathered *g, arena *a, const ub_scene *scene, float to_m )
 		int e = entry( in, i );
 		u32 flags = read_u32( in->flags, e, 0 );
 		if ( flags & UB_OFF ) continue;
-		body *b = g->bodies + g->count;
-		memset( b, 0, sizeof *b );
+		mover *b = g->bodies + g->count;
+		UB_MEMSET( b, 0, sizeof *b );
 		b->index = e;
 		b->flags = flags;
 		b->name = UB_ID( read_u32( in->id, e, (u32)e ), read_u32( in->generation, e, 0 ) );
@@ -1199,7 +1244,7 @@ static bool gather( gathered *g, arena *a, const ub_scene *scene, float to_m )
 
 	for ( int i = 0; i < g->count; ++i )
 	{
-		body *b = g->bodies + i;
+		mover *b = g->bodies + i;
 		int e = b->index;
 		read2( in->position, e, b->in_pos );
 		read2( in->velocity, e, b->in_vel );
@@ -1216,7 +1261,7 @@ static bool gather( gathered *g, arena *a, const ub_scene *scene, float to_m )
 		float mass = read1( in->mass, e, 0 );
 		float all = b->in_pos[0] + b->in_pos[1] + b->in_vel[0] + b->in_vel[1] + b->in_angle + b->in_spin + force[0] + force[1] +
 		            b->torque + b->gravity_scale + b->drag + b->spin_drag + b->step_up + mass;
-		const char *wrong = isfinite( all ) ? NULL : "a body has a value that is infinite or not a number";
+		const char *wrong = finite1( all ) ? NULL : "a body has a value that is infinite or not a number";
 		b->xf.p = ( b2Vec2 ){ b->in_pos[0] * to_m, b->in_pos[1] * to_m };
 		b->xf.q = in->angle.at ? turn( b->in_angle ) : b2Rot_identity;
 		b->moves = ( b->flags & ( UB_STATIC | UB_KINEMATIC ) ) == 0;
@@ -1243,7 +1288,7 @@ static bool gather( gathered *g, arena *a, const ub_scene *scene, float to_m )
 				}
 				else if ( radius > 0 ) own = ub_circle( ( ub_vec2 ){ 0, 0 }, radius );
 				else continue;
-				if ( in->surface.at ) memcpy( &own.surface, stream_at( in->surface, e ), sizeof( ub_surface ) );
+				if ( in->surface.at ) UB_MEMCPY( &own.surface, stream_at( in->surface, e ), sizeof( ub_surface ) );
 				shape = &own;
 			}
 			else if ( slot == 1 )
@@ -1277,7 +1322,7 @@ static bool gather( gathered *g, arena *a, const ub_scene *scene, float to_m )
 			complain( g, wrong, b->name );
 			int index = b->index;
 			g->item_count = b->first_item;
-			memset( b, 0, sizeof *b );
+			UB_MEMSET( b, 0, sizeof *b );
 			b->index = index;
 			b->first_item = g->item_count;
 			b->name = UB_LEVEL;
@@ -1329,7 +1374,7 @@ static bool gather( gathered *g, arena *a, const ub_scene *scene, float to_m )
 size_t ub_space_bytes_bodies( const ub_scene *scene )
 {
 	int shapes = 2 * scene->bodies.count + scene->part_count;
-	return ub_space_bytes( shapes ) + sizeof( body ) * (size_t)( scene->bodies.count + 1 ) +
+	return ub_space_bytes( shapes ) + sizeof( mover ) * (size_t)( scene->bodies.count + 1 ) +
 	       sizeof( int ) * (size_t)( table_size( scene->bodies.count ) + scene->bodies.count + scene->part_count + 2 ) + 128;
 }
 
@@ -1338,7 +1383,7 @@ int ub_space_build_bodies( ub_space *space, void *memory, size_t bytes, const ub
 	arena a = arena_over( memory, bytes );
 	float upm = scene->units_per_meter > 0 ? scene->units_per_meter : 1;
 	gathered g;
-	memset( space, 0, sizeof *space );
+	UB_MEMSET( space, 0, sizeof *space );
 	space->units_per_meter = upm;
 	if ( !gather( &g, &a, scene, 1 / upm ) ) return 0;
 	for ( int i = 0; i < g.item_count; ++i ) g.items[i] = place( g.items + i, g.bodies[g.items[i].body].xf );
@@ -1426,7 +1471,7 @@ typedef struct work
 	int substeps;
 	b2Vec2 gravity;
 	gathered g;              /* bodies[g.count] stands in for the level */
-	motion *motion;
+	velocities *motion;
 	const ub_space *level;
 	ub_space own_level;
 	node *nodes;
@@ -1477,7 +1522,7 @@ static int find_old_contact( const work *w, u64 a, u64 b, int sa, int sb )
 
 static int find_end( work *w, u64 name ) { return name == UB_LEVEL ? w->g.count : find_body( &w->g.map, w->g.bodies, name ); }
 
-static bool asleep( const body *b ) { return b->island != 0; }
+static bool asleep( const mover *b ) { return b->island != 0; }
 
 /* =================================================================== joints, first half */
 
@@ -1504,7 +1549,7 @@ static bool gather_joints( work *w, const ub_scene *scene, const old_joint *old,
 	w->joints = TAKE( &w->mem, jointed, scene->joint_count );
 	u8 *used = TAKE( &w->mem, u8, old_count + 1 );
 	if ( w->mem.full ) return false;
-	memset( used, 0, (size_t)old_count + 1 );
+	UB_MEMSET( used, 0, (size_t)old_count + 1 );
 	int guess = 0; /* joints usually come in the same order as last time */
 	for ( int i = 0; i < scene->joint_count; ++i )
 	{
@@ -1516,7 +1561,7 @@ static bool gather_joints( work *w, const ub_scene *scene, const old_joint *old,
 			continue;
 		}
 		jointed *j = w->joints + w->joint_count++;
-		memset( j, 0, sizeof *j );
+		UB_MEMSET( j, 0, sizeof *j );
 		j->j = src;
 		j->a = a;
 		j->b = b;
@@ -1529,13 +1574,13 @@ static bool gather_joints( work *w, const ub_scene *scene, const old_joint *old,
 			if ( used[k] || o->a != src->a || o->b != src->b || o->kind != (u32)src->kind || o->key != src->key ) continue;
 			used[k] = 1;
 			guess = k + 1;
-			memcpy( j->imp, o->impulse, sizeof j->imp );
+			UB_MEMCPY( j->imp, o->impulse, sizeof j->imp );
 			match = o->hash == j->hash;
 			break;
 		}
 		if ( !match )
 		{
-			body *ba = w->g.bodies + a, *bb = w->g.bodies + b;
+			mover *ba = w->g.bodies + a, *bb = w->g.bodies + b;
 			if ( ba->island ) w->wake[ba->island] = 1;
 			if ( bb->island ) w->wake[bb->island] = 1;
 		}
@@ -1562,7 +1607,7 @@ static bool level_covers( const work *w, int level_item, b2Vec2 p )
 	for ( int i; ( i = walk_next( &q ) ) >= 0; )
 	{
 		const item *it = items + i;
-		if ( i == level_item || it->hull.count < 3 || sensor( it ) || one_way( it ) ) continue;
+		if ( i == level_item || it->hull.count < 3 || sensor( it ) || one_way_pair( it ) ) continue;
 		if ( it->surface.layer != mine->surface.layer || it->surface.hits != mine->surface.hits ) continue;
 		float outside = -FLT_MAX;
 		for ( int e = 0; e < it->hull.count; ++e )
@@ -1603,7 +1648,7 @@ static void flatten_seam( const work *w, ub_contact *c, b2Vec2 from_center )
 	if ( level_covers( w, c->item_b, past ) ) c->normal = U( b2Neg( n ), 1 );
 }
 
-static const item *item_b( const work *w, const ub_contact *c )
+static const item *second_item( const work *w, const ub_contact *c )
 {
 	return c->b == UB_LEVEL ? (const item *)w->level->items + c->item_b : w->g.items + c->item_b;
 }
@@ -1611,7 +1656,7 @@ static const item *item_b( const work *w, const ub_contact *c )
 /* Decide whether a one-way surface is solid to the other body right now. */
 static bool one_way_solid( work *w, ub_contact *c, const item *s, int bs, const item *o, int bo )
 {
-	const body *sb = w->g.bodies + bs, *ob = w->g.bodies + bo;
+	const mover *sb = w->g.bodies + bs, *ob = w->g.bodies + bo;
 	b2Vec2 up = b2RotateVector( sb->xf.q, V( s->surface.one_way, 1 ) );
 	float depth = one_way_depth( s, sb->xf, &o->hull, ob->xf, up );
 	float thickness = top_along( &o->hull, ob->xf, up ) + top_along( &o->hull, ob->xf, b2Neg( up ) );
@@ -1623,7 +1668,7 @@ static bool one_way_solid( work *w, ub_contact *c, const item *s, int bs, const 
 	return solid;
 }
 
-static float mix( float a, float b ) { return sqrtf( b2MaxFloat( a, 0 ) * b2MaxFloat( b, 0 ) ); }
+static float mix( float a, float b ) { return UB_SQRTF( b2MaxFloat( a, 0 ) * b2MaxFloat( b, 0 ) ); }
 
 static float rolling_radius( const item *it )
 {
@@ -1632,7 +1677,7 @@ static float rolling_radius( const item *it )
 
 /* Would this body fit if it were moved by this much? Asks about things that do
    not move. */
-static bool fits( const work *w, const body *b, b2Vec2 by )
+static bool fits( const work *w, const mover *b, b2Vec2 by )
 {
 	b2Transform xf = b->xf;
 	xf.p = b2Add( xf.p, by );
@@ -1649,9 +1694,9 @@ static bool fits( const work *w, const body *b, b2Vec2 by )
 			for ( int i; ( i = walk_next( &q ) ) >= 0; )
 			{
 				const item *it = items + i;
-				const body *other = set ? w->g.bodies + it->body : w->g.bodies + w->g.count;
-				if ( other == b || other->moves || sensor( it ) || one_way( it ) || !layers_meet( &mine->surface, &it->surface ) ) continue;
-				touch t = collide( mine, xf, it, other->xf );
+				const mover *other = set ? w->g.bodies + it->body : w->g.bodies + w->g.count;
+				if ( other == b || other->moves || sensor( it ) || one_way_pair( it ) || !layers_meet( &mine->surface, &it->surface ) ) continue;
+				touch t = collide_shapes( mine, xf, it, other->xf );
 				for ( int p = 0; p < t.count; ++p )
 					if ( t.gap[p] < -0.5f * SLOP ) return false;
 			}
@@ -1664,12 +1709,12 @@ static bool fits( const work *w, const body *b, b2Vec2 by )
    so the solver lifts the body over it and leaves its speed alone. */
 static bool climb( const work *w, ub_contact *c, const item *ia, const item *ib )
 {
-	const body *a = w->g.bodies + c->body_a, *b = w->g.bodies + c->body_b;
+	const mover *a = w->g.bodies + c->body_a, *b = w->g.bodies + c->body_b;
 	bool first = a->moves && !b->moves; /* a is the one climbing */
 	if ( !first && ( a->moves || !b->moves ) ) return false;
-	const body *me = first ? a : b, *ledge = first ? b : a;
+	const mover *me = first ? a : b, *ledge = first ? b : a;
 	const item *mine = first ? ia : ib, *it = first ? ib : ia;
-	if ( !( me->step_up > 0 ) || !me->grounded || !( me->gravity_scale > 0 ) || one_way( it ) ) return false;
+	if ( !( me->step_up > 0 ) || !me->grounded || !( me->gravity_scale > 0 ) || one_way_pair( it ) ) return false;
 	b2Vec2 up = b2Neg( b2Normalize( w->gravity ) );
 	b2Vec2 out = first ? b2Neg( V( c->normal, 1 ) ) : V( c->normal, 1 );
 	float lean = b2Dot( out, up );
@@ -1691,7 +1736,7 @@ static bool climb( const work *w, ub_contact *c, const item *ia, const item *ib 
 	c->normal = U( first ? b2Neg( up ) : up, 1 );
 	c->count = 1;
 	ub_contact_point *q = c->points;
-	memset( q, 0, 2 * sizeof *q );
+	UB_MEMSET( q, 0, 2 * sizeof *q );
 	q->arm_a = U( b2Sub( p, a->center ), 1 );
 	q->arm_b = U( b2Sub( p, b->center ), 1 );
 	q->gap = -height;
@@ -1703,8 +1748,8 @@ static bool climb( const work *w, ub_contact *c, const item *ia, const item *ib 
 /* Fill in one contact. In metres until the end of the step. */
 static void touch_pair( work *w, ub_contact *c )
 {
-	const body *a = w->g.bodies + c->body_a, *b = w->g.bodies + c->body_b;
-	const item *ia = w->g.items + c->item_a, *ib = item_b( w, c );
+	const mover *a = w->g.bodies + c->body_a, *b = w->g.bodies + c->body_b;
+	const item *ia = w->g.items + c->item_a, *ib = second_item( w, c );
 	int old_index = find_old_contact( w, c->a, c->b, c->shape_a, c->shape_b );
 	const ub_contact *old = old_index >= 0 ? w->old_contacts + old_index : NULL;
 	bool trigger = sensor( ia ) || sensor( ib );
@@ -1725,16 +1770,16 @@ static void touch_pair( work *w, ub_contact *c )
 	bool solid = true;
 	if ( !trigger )
 	{
-		if ( one_way( ia ) ) solid = one_way_solid( w, c, ia, c->body_a, ib, c->body_b );
-		else if ( one_way( ib ) ) solid = one_way_solid( w, c, ib, c->body_b, ia, c->body_a );
+		if ( one_way_pair( ia ) ) solid = one_way_solid( w, c, ia, c->body_a, ib, c->body_b );
+		else if ( one_way_pair( ib ) ) solid = one_way_solid( w, c, ib, c->body_b, ia, c->body_a );
 	}
 
 	touch t;
-	memset( &t, 0, sizeof t );
-	if ( solid ) t = collide( ia, a->xf, ib, b->xf );
+	UB_MEMSET( &t, 0, sizeof t );
+	if ( solid ) t = collide_shapes( ia, a->xf, ib, b->xf );
 	if ( t.count > 0 && ( c->state & ONE_WAY_SOLID ) )
 	{
-		b2Vec2 up = one_way( ia ) ? b2RotateVector( a->xf.q, V( ia->surface.one_way, 1 ) )
+		b2Vec2 up = one_way_pair( ia ) ? b2RotateVector( a->xf.q, V( ia->surface.one_way, 1 ) )
 		                          : b2Neg( b2RotateVector( b->xf.q, V( ib->surface.one_way, 1 ) ) );
 		if ( b2Dot( t.normal, up ) < 0.1f ) t.count = 0; /* only its side */
 	}
@@ -1764,7 +1809,7 @@ static void touch_pair( work *w, ub_contact *c )
 			}
 	}
 	if ( c->count > 0 && old ) c->warm_roll = old->warm_roll;
-	if ( c->count > 0 && c->b == UB_LEVEL && !trigger && ib->hull.count >= 3 && !one_way( ib ) )
+	if ( c->count > 0 && c->b == UB_LEVEL && !trigger && ib->hull.count >= 3 && !one_way_pair( ib ) )
 	{
 		if ( side_is_hidden( w, c, a->center ) ) c->count = 0;
 		else flatten_seam( w, c, a->center );
@@ -1787,7 +1832,7 @@ static void wake_island( work *w, u32 island, int *queue_end )
 {
 	for ( int i = 0; i < w->g.count; ++i )
 	{
-		body *b = w->g.bodies + i;
+		mover *b = w->g.bodies + i;
 		if ( b->island != island ) continue;
 		b->island = 0;
 		b->sleep_time = 0;
@@ -1798,7 +1843,7 @@ static void wake_island( work *w, u32 island, int *queue_end )
 
 static void add_pair( work *w, int body_a, int item_ia, int other, int item_ib, int *queue_end )
 {
-	body *a = w->g.bodies + body_a, *b = w->g.bodies + other;
+	mover *a = w->g.bodies + body_a, *b = w->g.bodies + other;
 	const item *ia = w->g.items + item_ia;
 	const item *ib = b->name == UB_LEVEL ? (const item *)w->level->items + item_ib : w->g.items + item_ib;
 	bool trigger = sensor( ia ) || sensor( ib );
@@ -1808,11 +1853,11 @@ static void add_pair( work *w, int body_a, int item_ia, int other, int item_ib, 
 	if ( w->joint_count > 0 && joints_forbid( w, body_a, other ) ) return;
 
 	ub_contact temp, *c = w->contact_count < w->contact_max ? w->contacts + w->contact_count : &temp;
-	memset( c, 0, sizeof *c );
+	UB_MEMSET( c, 0, sizeof *c );
 	/* Order by name, so it stays the same if your arrays are shuffled. */
 	if ( a->name > b->name )
 	{
-		body *t = a;
+		mover *t = a;
 		a = b;
 		b = t;
 		const item *ti = ia;
@@ -1842,21 +1887,21 @@ static void add_pair( work *w, int body_a, int item_ia, int other, int item_ib, 
 /* The item of a body that a contact remembered from an earlier step is about. */
 static const item *item_of( const work *w, int index, int shape )
 {
-	const body *b = w->g.bodies + index;
+	const mover *b = w->g.bodies + index;
 	for ( int k = b->first_item; k < b->first_item + b->item_count; ++k )
 		if ( w->g.items[k].shape == shape ) return w->g.items + k;
 	return NULL;
 }
 
 /* Does this part of the level hold the body up at this point just as before? */
-static bool holds( const work *w, const ub_contact *c, const body *b, const item *mine, const item *it, const ub_contact_point *p )
+static bool holds( const work *w, const ub_contact *c, const mover *b, const item *mine, const item *it, const ub_contact_point *p )
 {
 	if ( sensor( it ) || !layers_meet( &mine->surface, &it->surface ) ) return false;
-	if ( one_way( it ) != ( ( c->state & ONE_WAY_SOLID ) != 0 ) && !one_way( mine ) ) return false;
+	if ( one_way_pair( it ) != ( ( c->state & ONE_WAY_SOLID ) != 0 ) && !one_way_pair( mine ) ) return false;
 	if ( c->friction != mix( mine->surface.friction, it->surface.friction ) ) return false;
 	if ( c->bounce != b2MaxFloat( mine->surface.bounce, it->surface.bounce ) ) return false;
 	if ( c->belt != ( mine->surface.belt + it->surface.belt ) * w->upm ) return false;
-	touch t = collide( mine, b->xf, it, b2Transform_identity );
+	touch t = collide_shapes( mine, b->xf, it, b2Transform_identity );
 	b2Vec2 n = V( c->normal, 1 ), along = b2RightPerp( n );
 	if ( t.count == 0 || b2Dot( t.normal, n ) < 0.999f ) return false;
 	/* Relative to the body, as the solver's arms are. */
@@ -1875,7 +1920,7 @@ static bool holds( const work *w, const ub_contact *c, const body *b, const item
    there is none, or if some point of the contact has lost its support. */
 static const item *same_ground( const work *w, const ub_contact *c, int index )
 {
-	const body *b = w->g.bodies + index;
+	const mover *b = w->g.bodies + index;
 	const item *mine = item_of( w, index, c->shape_a ), *items = w->level->items, *found = NULL;
 	if ( !mine ) return NULL;
 	b2AABB box = fatten( mine->box, 4 * SLOP );
@@ -1922,14 +1967,14 @@ static void wake_near_changes( work *w )
 		bool still = false;
 		if ( c->flags & UB_TRIGGER )
 		{
-			const body *b = w->g.bodies + a;
+			const mover *b = w->g.bodies + a;
 			const item *mine = item_of( w, a, c->shape_a );
 			walk q;
 			if ( mine ) walk_begin( &q, w->level->nodes, w->level->node_count, mine->box );
 			for ( int k; mine && !still && ( k = walk_next( &q ) ) >= 0; )
 			{
 				if ( items[k].surface.tag != c->tag_b || !( sensor( mine ) || sensor( items + k ) ) ) continue;
-				touch t = collide( mine, b->xf, items + k, b2Transform_identity );
+				touch t = collide_shapes( mine, b->xf, items + k, b2Transform_identity );
 				still = layers_meet( &mine->surface, &items[k].surface ) && t.count > 0 && b2MinFloat( t.gap[0], t.gap[t.count - 1] ) <= 0;
 			}
 		}
@@ -1939,7 +1984,7 @@ static void wake_near_changes( work *w )
 	for ( int k = 0; k < w->g.item_count; ++k )
 	{
 		const item *mine = w->g.items + k;
-		const body *b = w->g.bodies + mine->body;
+		const mover *b = w->g.bodies + mine->body;
 		if ( !asleep( b ) || w->wake[b->island] ) continue;
 		walk q;
 		walk_begin( &q, w->level->nodes, w->level->node_count, mine->box );
@@ -1947,8 +1992,8 @@ static void wake_near_changes( work *w )
 		{
 			const item *it = items + i;
 			bool trigger = sensor( mine ) || sensor( it );
-			if ( !layers_meet( &mine->surface, &it->surface ) || ( sensor( mine ) && sensor( it ) ) || ( !trigger && one_way( it ) ) ) continue;
-			touch t = collide( mine, b->xf, it, b2Transform_identity );
+			if ( !layers_meet( &mine->surface, &it->surface ) || ( sensor( mine ) && sensor( it ) ) || ( !trigger && one_way_pair( it ) ) ) continue;
+			touch t = collide_shapes( mine, b->xf, it, b2Transform_identity );
 			float gap = FLT_MAX;
 			for ( int p = 0; p < t.count; ++p ) gap = b2MinFloat( gap, t.gap[p] );
 			if ( gap <= ( trigger ? 0 : -2 * SLOP ) && !expected( w, mine->name, mine, it, &t ) ) w->wake[b->island] = 1;
@@ -1985,19 +2030,19 @@ static ub_result bad( const char *why, u64 who )
 size_t ub_memory_guess( int bodies, int joints )
 {
 	size_t n = (size_t)( bodies < 8 ? 8 : bodies );
-	return 8192 + n * ( sizeof( body ) + sizeof( motion ) + sizeof( item ) + 512 + 4 * ( 3 * sizeof( ub_contact ) + sizeof( joined ) ) ) +
+	return 8192 + n * ( sizeof( mover ) + sizeof( velocities ) + sizeof( item ) + 512 + 4 * ( 3 * sizeof( ub_contact ) + sizeof( joined ) ) ) +
 	       (size_t)joints * ( sizeof( jointed ) + 2 * sizeof( old_joint ) );
 }
 
 ub_result ub_find_contacts( void *memory, size_t bytes, const ub_scene *scene, float dt )
 {
 	if ( ( (uintptr_t)memory & 7 ) != 0 ) return bad( "memory must be aligned like malloc's", 0 );
-	if ( !( dt > 0 ) || !isfinite( dt ) ) return bad( "dt must be more than 0", 0 );
+	if ( !( dt > 0 ) || !finite1( dt ) ) return bad( "dt must be more than 0", 0 );
 	if ( bytes < sizeof( header ) + 64 ) return need( 4096, bytes );
 	header *head = memory;
 	if ( head->magic != MAGIC )
 	{
-		memset( head, 0, sizeof *head );
+		UB_MEMSET( head, 0, sizeof *head );
 		head->magic = MAGIC;
 		head->used = ( sizeof *head + 15 ) & ~(size_t)15;
 		head->bodies = head->joints = head->contacts = head->used;
@@ -2008,7 +2053,7 @@ ub_result ub_find_contacts( void *memory, size_t bytes, const ub_scene *scene, f
 	arena mem = { memory, head->used, bytes, false };
 	work *w = TAKE( &mem, work, 1 );
 	if ( mem.full ) return need( mem.used, bytes );
-	memset( w, 0, sizeof *w );
+	UB_MEMSET( w, 0, sizeof *w );
 	head->work = (size_t)( (char *)w - (char *)memory );
 	w->mem = mem;
 	w->upm = scene->units_per_meter > 0 ? scene->units_per_meter : 1;
@@ -2033,8 +2078,8 @@ ub_result ub_find_contacts( void *memory, size_t bytes, const ub_scene *scene, f
 		return need( w->mem.used, bytes );
 	}
 	int n = w->g.count;
-	body *bodies = w->g.bodies;
-	memset( bodies + n, 0, sizeof *bodies );
+	mover *bodies = w->g.bodies;
+	UB_MEMSET( bodies + n, 0, sizeof *bodies );
 	bodies[n].name = UB_LEVEL;
 	bodies[n].flags = UB_STATIC;
 	bodies[n].xf = b2Transform_identity;
@@ -2062,14 +2107,14 @@ ub_result ub_find_contacts( void *memory, size_t bytes, const ub_scene *scene, f
 	w->seen = TAKE( &w->mem, u8, w->old_contact_count + 1 );
 	w->contact_slots = TAKE( &w->mem, int, slots );
 	w->queue = TAKE( &w->mem, int, n + 1 );
-	w->motion = TAKE( &w->mem, motion, n + 1 );
+	w->motion = TAKE( &w->mem, velocities, n + 1 );
 	w->boxes = TAKE( &w->mem, b2AABB, w->g.item_count + 1 );
 	w->nodes = TAKE( &w->mem, node, 2 * w->g.item_count + 1 );
 	w->order = TAKE( &w->mem, int, w->g.item_count + 1 );
 	if ( w->mem.full ) return need( w->mem.used, bytes );
-	memset( w->wake, 0, (size_t)head->body_count + 1 );
-	memset( w->seen, 0, (size_t)w->old_contact_count + 1 );
-	memset( w->contact_slots, 0xff, sizeof( int ) * (size_t)slots );
+	UB_MEMSET( w->wake, 0, (size_t)head->body_count + 1 );
+	UB_MEMSET( w->seen, 0, (size_t)w->old_contact_count + 1 );
+	UB_MEMSET( w->contact_slots, 0xff, sizeof( int ) * (size_t)slots );
 	w->contact_mask = (u32)slots - 1;
 	for ( int i = 0; i < w->old_contact_count; ++i )
 	{
@@ -2094,14 +2139,14 @@ ub_result ub_find_contacts( void *memory, size_t bytes, const ub_scene *scene, f
 	{
 		const old_body *o = old + i;
 		int k = find_body( &w->g.map, bodies, o->name );
-		body *b = k >= 0 ? bodies + k : NULL;
+		mover *b = k >= 0 ? bodies + k : NULL;
 		if ( b )
 		{
 			b->island = o->island;
 			b->sleep_time = o->sleep_time;
 			b->toi = o->toi != 0;
-			b->placed = memcmp( o->pos, b->in_pos, sizeof o->pos ) != 0;
-			b->changed = b->placed || memcmp( o->vel, b->in_vel, sizeof o->vel ) != 0 ||
+			b->placed = UB_MEMCMP( o->pos, b->in_pos, sizeof o->pos ) != 0;
+			b->changed = b->placed || UB_MEMCMP( o->vel, b->in_vel, sizeof o->vel ) != 0 ||
 			             o->angle != b->in_angle || o->spin != b->in_spin || o->hash != b->hash ||
 			             b->force.x != 0 || b->force.y != 0 || b->torque != 0 || ( b->flags & ( UB_NEVER_SLEEP | UB_DROP ) );
 			if ( b->changed ) b->sleep_time = 0;
@@ -2110,13 +2155,13 @@ ub_result ub_find_contacts( void *memory, size_t bytes, const ub_scene *scene, f
 	}
 	for ( int i = 0; i < n; ++i )
 	{
-		body *b = bodies + i;
-		motion *m = w->motion + i;
-		*m = ( motion ){ { b->in_vel[0] * w->to_m, b->in_vel[1] * w->to_m }, b->in_spin, 0, { 0, 0 }, b2Rot_identity };
+		mover *b = bodies + i;
+		velocities *m = w->motion + i;
+		*m = ( velocities ){ { b->in_vel[0] * w->to_m, b->in_vel[1] * w->to_m }, b->in_spin, 0, { 0, 0 }, b2Rot_identity };
 		if ( b->flags & UB_STATIC ) m->v = b2Vec2_zero, m->w = 0;
 		if ( b->moves && b->inv_inertia == 0 ) m->w = 0;
 	}
-	w->motion[n] = ( motion ){ { 0, 0 }, 0, 0, { 0, 0 }, b2Rot_identity };
+	w->motion[n] = ( velocities ){ { 0, 0 }, 0, 0, { 0, 0 }, b2Rot_identity };
 	if ( !gather_joints( w, scene, old_joints, head->joint_count ) ) return need( w->mem.used, bytes );
 
 	/* What a sleeping body was leaning on may be gone, or on the move. */
@@ -2131,7 +2176,7 @@ ub_result ub_find_contacts( void *memory, size_t bytes, const ub_scene *scene, f
 				bodies[ends[e]].grounded = true;
 			if ( ends[e] < 0 || bodies[ends[e]].island == 0 ) continue;
 			int o = ends[1 - e];
-			const motion *m = o >= 0 ? w->motion + o : NULL;
+			const velocities *m = o >= 0 ? w->motion + o : NULL;
 			bool still = o == n || ( o >= 0 && !bodies[o].changed && ( bodies[o].moves || ( m->v.x == 0 && m->v.y == 0 && m->w == 0 ) ) );
 			if ( !still ) w->wake[bodies[ends[e]].island] = 1;
 		}
@@ -2140,8 +2185,8 @@ ub_result ub_find_contacts( void *memory, size_t bytes, const ub_scene *scene, f
 	int queue_end = 0;
 	for ( int i = 0; i < n; ++i )
 	{
-		body *b = bodies + i;
-		const motion *m = w->motion + i;
+		mover *b = bodies + i;
+		const velocities *m = w->motion + i;
 		if ( b->island && w->wake[b->island] ) b->island = 0, b->sleep_time = 0;
 		b->active = b->moves ? b->island == 0 : b->changed || m->v.x != 0 || m->v.y != 0 || m->w != 0;
 		if ( b->active ) w->queue[queue_end++] = i;
@@ -2150,8 +2195,8 @@ ub_result ub_find_contacts( void *memory, size_t bytes, const ub_scene *scene, f
 	/* Pairs. Each box covers where the shape is and where it is heading. */
 	for ( int i = 0; i < n; ++i )
 	{
-		body *b = bodies + i;
-		const motion *m = w->motion + i;
+		mover *b = bodies + i;
+		const velocities *m = w->motion + i;
 		b->reach = ( b2AABB ){ { FLT_MAX, FLT_MAX }, { -FLT_MAX, -FLT_MAX } };
 		for ( int k = b->first_item; k < b->first_item + b->item_count; ++k )
 		{
@@ -2176,7 +2221,7 @@ ub_result ub_find_contacts( void *memory, size_t bytes, const ub_scene *scene, f
 	for ( int at = 0; at < queue_end; ++at )
 	{
 		int i = w->queue[at];
-		body *b = bodies + i;
+		mover *b = bodies + i;
 		for ( int k = b->first_item; k < b->first_item + b->item_count; ++k )
 		{
 			walk q;
@@ -2268,9 +2313,9 @@ ub_result ub_find_contacts( void *memory, size_t bytes, const ub_scene *scene, f
 static void prepare_contact( work *w, joined *j, int index, bool *bouncy )
 {
 	ub_contact *c = w->contacts + index;
-	const body *a = w->g.bodies + c->body_a, *b = w->g.bodies + c->body_b;
-	const motion *ma = w->motion + c->body_a, *mb = w->motion + c->body_b;
-	memset( j, 0, sizeof *j );
+	const mover *a = w->g.bodies + c->body_a, *b = w->g.bodies + c->body_b;
+	const velocities *ma = w->motion + c->body_a, *mb = w->motion + c->body_b;
+	UB_MEMSET( j, 0, sizeof *j );
 	j->contact = index;
 	j->a = c->body_a;
 	j->b = c->body_b;
@@ -2320,7 +2365,7 @@ static void warm_contacts( work *w, joined *js, int count )
 	for ( int i = 0; i < count; ++i )
 	{
 		joined *j = js + i;
-		motion ma = w->motion[j->a], mb = w->motion[j->b], *a = &ma, *b = &mb;
+		velocities ma = w->motion[j->a], mb = w->motion[j->b], *a = &ma, *b = &mb;
 		b2Vec2 tangent = b2RightPerp( j->normal );
 		for ( int k = 0; k < j->count; ++k )
 		{
@@ -2339,7 +2384,7 @@ static void warm_contacts( work *w, joined *js, int count )
 	}
 }
 
-static inline float current_gap( const joined *j, const joined_point *p, const motion *a, const motion *b )
+static inline float current_gap( const joined *j, const joined_point *p, const velocities *a, const velocities *b )
 {
 	b2Vec2 dp = b2Sub( b->dp, a->dp );
 	b2Vec2 ds = b2Add( dp, b2Sub( b2RotateVector( b->dq, p->rb ), b2RotateVector( a->dq, p->ra ) ) );
@@ -2352,7 +2397,7 @@ static void push_contacts( work *w, joined *js, int count )
 	for ( int i = 0; i < count; ++i )
 	{
 		joined *j = js + i;
-		motion ma = w->motion[j->a], mb = w->motion[j->b], *a = &ma, *b = &mb;
+		velocities ma = w->motion[j->a], mb = w->motion[j->b], *a = &ma, *b = &mb;
 		for ( int k = 0; k < j->count; ++k )
 		{
 			joined_point *p = j->p + k;
@@ -2386,7 +2431,7 @@ static void solve_contacts( work *w, joined *js, int count )
 	for ( int i = 0; i < count; ++i )
 	{
 		joined *j = js + i;
-		motion ma = w->motion[j->a], mb = w->motion[j->b], *a = &ma, *b = &mb;
+		velocities ma = w->motion[j->a], mb = w->motion[j->b], *a = &ma, *b = &mb;
 		b2Vec2 tangent = b2RightPerp( j->normal );
 		float total = 0;
 		for ( int k = 0; k < j->count; ++k )
@@ -2436,7 +2481,7 @@ static void bounce_contacts( work *w, joined *js, int count )
 	{
 		joined *j = js + i;
 		if ( j->bounce == 0 ) continue;
-		motion ma = w->motion[j->a], mb = w->motion[j->b], *a = &ma, *b = &mb;
+		velocities ma = w->motion[j->a], mb = w->motion[j->b], *a = &ma, *b = &mb;
 		for ( int k = 0; k < j->count; ++k )
 		{
 			joined_point *p = j->p + k;
@@ -2482,7 +2527,7 @@ enum { LINEAR = 0, ANGULAR = 2, SPRING = 3, MOTOR = 4, LOWER = 5, UPPER = 6 };
 static void prepare_joint( work *w, jointed *j )
 {
 	const ub_joint *s = j->j;
-	const body *a = w->g.bodies + j->a, *b = w->g.bodies + j->b;
+	const mover *a = w->g.bodies + j->a, *b = w->g.bodies + j->b;
 	bool turning = s->kind == UB_HINGE; /* limits and target are angles */
 	float len = turning ? 1 : w->to_m;
 	j->ma = a->inv_mass;
@@ -2532,7 +2577,7 @@ static void prepare_joint( work *w, jointed *j )
 	j->imp[MOTOR] = b2ClampFloat( j->imp[MOTOR], -most, most );
 }
 
-static void pull( jointed *j, motion *a, motion *b, b2Vec2 ra, b2Vec2 rb, b2Vec2 P )
+static void pull( jointed *j, velocities *a, velocities *b, b2Vec2 ra, b2Vec2 rb, b2Vec2 P )
 {
 	a->v = b2MulSub( a->v, j->ma, P );
 	a->w -= j->ia * b2Cross( ra, P );
@@ -2540,7 +2585,7 @@ static void pull( jointed *j, motion *a, motion *b, b2Vec2 ra, b2Vec2 rb, b2Vec2
 	b->w += j->ib * b2Cross( rb, P );
 }
 
-static void twist( jointed *j, motion *a, motion *b, float L )
+static void twist( jointed *j, velocities *a, velocities *b, float L )
 {
 	a->w -= j->ia * L;
 	b->w += j->ib * L;
@@ -2563,7 +2608,7 @@ static void limit_terms( const work *w, float inside, bool bias_on, float *bias,
 
 typedef struct arms { b2Vec2 ra, rb, d; b2Vec2 axis, perp; float a1, a2, s1, s2; } arms;
 
-static arms joint_arms( const jointed *j, const motion *a, const motion *b )
+static arms joint_arms( const jointed *j, const velocities *a, const velocities *b )
 {
 	arms r;
 	r.ra = b2RotateVector( a->dq, j->ra );
@@ -2579,7 +2624,7 @@ static arms joint_arms( const jointed *j, const motion *a, const motion *b )
 }
 
 /* Push along a line through b's anchor. */
-static void pull_line( jointed *j, motion *a, motion *b, b2Vec2 dir, float la, float lb, float impulse )
+static void pull_line( jointed *j, velocities *a, velocities *b, b2Vec2 dir, float la, float lb, float impulse )
 {
 	b2Vec2 P = b2MulSV( impulse, dir );
 	a->v = b2MulSub( a->v, j->ma, P );
@@ -2590,7 +2635,7 @@ static void pull_line( jointed *j, motion *a, motion *b, b2Vec2 dir, float la, f
 
 static void warm_joint( work *w, jointed *j )
 {
-	motion *a = w->motion + j->a, *b = w->motion + j->b;
+	velocities *a = w->motion + j->a, *b = w->motion + j->b;
 	const float *m = j->imp;
 	arms r = joint_arms( j, a, b );
 	float along = m[SPRING] + m[MOTOR] + m[LOWER] - m[UPPER];
@@ -2624,7 +2669,7 @@ static void warm_joint( work *w, jointed *j )
 }
 
 /* Hold two points together. */
-static void solve_point( work *w, jointed *j, motion *a, motion *b, bool bias_on, soft s, float most )
+static void solve_point( work *w, jointed *j, velocities *a, velocities *b, bool bias_on, soft s, float most )
 {
 	b2Vec2 ra = b2RotateVector( a->dq, j->ra ), rb = b2RotateVector( b->dq, j->rb );
 	b2Vec2 dv = b2Sub( b2Add( b->v, b2CrossSV( b->w, rb ) ), b2Add( a->v, b2CrossSV( a->w, ra ) ) );
@@ -2648,7 +2693,7 @@ static void solve_point( work *w, jointed *j, motion *a, motion *b, bool bias_on
 	pull( j, a, b, ra, rb, b2Sub( now, was ) );
 }
 
-static float angle_between( const jointed *j, const motion *a, const motion *b )
+static float angle_between( const jointed *j, const velocities *a, const velocities *b )
 {
 	return b2Rot_GetAngle( b2InvMulRot( b2MulRot( a->dq, j->qa ), b2MulRot( b->dq, j->qb ) ) );
 }
@@ -2687,7 +2732,7 @@ static float angle_between( const jointed *j, const motion *a, const motion *b )
 
 static void solve_joint( work *w, jointed *j, bool bias_on )
 {
-	motion *a = w->motion + j->a, *b = w->motion + j->b;
+	velocities *a = w->motion + j->a, *b = w->motion + j->b;
 	switch ( j->j->kind )
 	{
 		case UB_DISTANCE:
@@ -2797,13 +2842,13 @@ static void report_joint( const work *w, jointed *j )
 	switch ( j->j->kind )
 	{
 		case UB_DISTANCE: force = along; break;
-		case UB_HINGE: force = sqrtf( m[0] * m[0] + m[1] * m[1] ), torque = along; break;
+		case UB_HINGE: force = UB_SQRTF( m[0] * m[0] + m[1] * m[1] ), torque = along; break;
 		case UB_WELD:
-		case UB_DRAG: force = sqrtf( m[0] * m[0] + m[1] * m[1] ), torque = m[ANGULAR]; break;
-		case UB_SLIDER: force = sqrtf( m[0] * m[0] + along * along ), torque = m[1]; break;
+		case UB_DRAG: force = UB_SQRTF( m[0] * m[0] + m[1] * m[1] ), torque = m[ANGULAR]; break;
+		case UB_SLIDER: force = UB_SQRTF( m[0] * m[0] + along * along ), torque = m[1]; break;
 		case UB_WHEEL:
 			along -= m[MOTOR];
-			force = sqrtf( m[0] * m[0] + along * along ), torque = m[MOTOR];
+			force = UB_SQRTF( m[0] * m[0] + along * along ), torque = m[MOTOR];
 			break;
 		case UB_NO_COLLIDE: break;
 	}
@@ -2865,15 +2910,15 @@ static float sweep_pair( const item *fast, const b2Sweep *sweep, const item *oth
 }
 
 /* Does a one-way surface that was not in the contact list block this body? */
-static bool stops( const body *fast, const item *mine, b2Transform start, const item *it )
+static bool stops( const mover *fast, const item *mine, b2Transform start, const item *it )
 {
 	if ( sensor( it ) || sensor( mine ) || !layers_meet( &mine->surface, &it->surface ) ) return false;
-	if ( !one_way( it ) ) return true;
+	if ( !one_way_pair( it ) ) return true;
 	if ( fast->flags & UB_DROP ) return false;
 	return one_way_depth( it, b2Transform_identity, &mine->hull, start, V( it->surface.one_way, 1 ) ) <= 2 * SLOP;
 }
 
-static b2Sweep sweep_of( const body *b, const motion *m, b2Vec2 origin )
+static b2Sweep sweep_of( const mover *b, const velocities *m, b2Vec2 origin )
 {
 	/* Relative to a nearby origin, which keeps precision far from zero. */
 	b2Sweep s;
@@ -2887,8 +2932,8 @@ static b2Sweep sweep_of( const body *b, const motion *m, b2Vec2 origin )
 
 static void sweep_body( work *w, int index, const int *heads, const int *nexts )
 {
-	body *b = w->g.bodies + index;
-	motion *m = w->motion + index;
+	mover *b = w->g.bodies + index;
+	velocities *m = w->motion + index;
 	b2Sweep sweep = sweep_of( b, m, b->center );
 	bool bullet = ( b->flags & UB_BULLET ) != 0;
 	float limit = 1;
@@ -2899,12 +2944,12 @@ static void sweep_body( work *w, int index, const int *heads, const int *nexts )
 		if ( ( c->state & ONE_WAY ) && !( c->state & ONE_WAY_SOLID ) ) continue;
 		if ( c->state & CLIMBING ) continue;
 		int o = ( link & 1 ) ? c->body_a : c->body_b;
-		const body *ob = w->g.bodies + o;
+		const mover *ob = w->g.bodies + o;
 		/* Moving things are only swept against each other for bullets, because
 		   being stopped by something that then moves away looks wrong. */
 		if ( !( ob->flags & UB_STATIC ) && ( !bullet || ( ob->flags & UB_BULLET ) ) && !( c->state & ONE_WAY ) ) continue;
-		const item *mine = ( link & 1 ) ? item_b( w, c ) : w->g.items + c->item_a;
-		const item *it = ( link & 1 ) ? w->g.items + c->item_a : item_b( w, c );
+		const item *mine = ( link & 1 ) ? second_item( w, c ) : w->g.items + c->item_a;
+		const item *it = ( link & 1 ) ? w->g.items + c->item_a : second_item( w, c );
 		b2Sweep other = sweep_of( ob, w->motion + o, b->center );
 		limit = sweep_pair( mine, &sweep, it, &other, limit );
 	}
@@ -2932,12 +2977,12 @@ static void sweep_body( work *w, int index, const int *heads, const int *nexts )
 		for ( int i; ( i = walk_next( &q ) ) >= 0; )
 		{
 			int o = w->g.items[i].body;
-			const body *ob = w->g.bodies + o;
+			const mover *ob = w->g.bodies + o;
 			if ( o == index || !( ob->flags & UB_STATIC ) ) continue;
 			for ( int k = b->first_item; k < b->first_item + b->item_count; ++k )
 			{
 				const item *mine = w->g.items + k;
-				if ( b2AABB_Overlaps( w->boxes[k], w->boxes[i] ) || one_way( w->g.items + i ) ) continue;
+				if ( b2AABB_Overlaps( w->boxes[k], w->boxes[i] ) || one_way_pair( w->g.items + i ) ) continue;
 				if ( w->joint_count > 0 && joints_forbid( w, index, o ) ) continue;
 				b2Sweep other = sweep_of( ob, w->motion + o, b->center );
 				if ( stops( b, mine, b->xf, w->g.items + i ) ) limit = sweep_pair( mine, &sweep, w->g.items + i, &other, limit );
@@ -2957,7 +3002,7 @@ static void sweep_body( work *w, int index, const int *heads, const int *nexts )
 
 /* =================================================================== solve */
 
-static int find_root( body *bodies, int i )
+static int find_root( mover *bodies, int i )
 {
 	while ( bodies[i].parent != i )
 	{
@@ -2967,7 +3012,7 @@ static int find_root( body *bodies, int i )
 	return i;
 }
 
-static void join_islands( body *bodies, int a, int b )
+static void join_islands( mover *bodies, int a, int b )
 {
 	a = find_root( bodies, a );
 	b = find_root( bodies, b );
@@ -2980,7 +3025,7 @@ ub_result ub_solve( void *memory, const ub_scene *scene )
 	header *head = memory;
 	if ( head->magic != MAGIC || head->self != memory ) return bad( "call ub_find_contacts first, and do not move the memory in between", 0 );
 	work *w = (work *)( (char *)memory + head->work );
-	body *bodies = w->g.bodies;
+	mover *bodies = w->g.bodies;
 	int n = w->g.count;
 	arena mem = w->mem;
 	const ub_bodies *in = &scene->bodies;
@@ -2988,13 +3033,13 @@ ub_result ub_solve( void *memory, const ub_scene *scene )
 	/* You may have changed velocities. */
 	for ( int i = 0; i < n; ++i )
 	{
-		body *b = bodies + i;
-		motion *m = w->motion + i;
+		mover *b = bodies + i;
+		velocities *m = w->motion + i;
 		if ( ( b->flags & UB_STATIC ) || !b->active ) continue;
 		float vel[2];
 		read2( in->velocity, b->index, vel );
 		float spin = read1( in->spin, b->index, 0 );
-		if ( !isfinite( vel[0] + vel[1] + spin ) )
+		if ( !finite1( vel[0] + vel[1] + spin ) )
 		{
 			/* Carry on with the velocity it had, which also mends yours. */
 			complain( &w->g, "a velocity was made infinite or not a number before ub_solve, so the change was ignored", b->name );
@@ -3022,14 +3067,14 @@ ub_result ub_solve( void *memory, const ub_scene *scene )
 	for ( int i = 0; i < w->joint_count; ++i )
 	{
 		jointed *j = w->joints + i;
-		const body *a = bodies + j->a, *b = bodies + j->b;
+		const mover *a = bodies + j->a, *b = bodies + j->b;
 		if ( ( a->moves && !asleep( a ) ) || ( b->moves && !asleep( b ) ) ) prepare_joint( w, j ), ++joint_count;
 	}
 #define EACH_JOINT( call )                                                                                             \
 	for ( int i = 0; joint_count > 0 && i < w->joint_count; ++i )                                                      \
 	{                                                                                                                  \
 		jointed *j = w->joints + i;                                                                                    \
-		const body *a = bodies + j->a, *b = bodies + j->b;                                                             \
+		const mover *a = bodies + j->a, *b = bodies + j->b;                                                             \
 		if ( ( a->moves && !asleep( a ) ) || ( b->moves && !asleep( b ) ) ) call;                                      \
 	}
 
@@ -3038,8 +3083,8 @@ ub_result ub_solve( void *memory, const ub_scene *scene )
 	{
 		for ( int i = 0; i < n; ++i )
 		{
-			body *b = bodies + i;
-			motion *m = w->motion + i;
+			mover *b = bodies + i;
+			velocities *m = w->motion + i;
 			if ( !b->moves || asleep( b ) ) continue;
 			b2Vec2 dv = b2Add( b2MulSV( h * b->inv_mass, b->force ), b2MulSV( h * b->gravity_scale, w->gravity ) );
 			m->v = b2MulAdd( dv, 1 / ( 1 + h * b->drag ), m->v );
@@ -3051,7 +3096,7 @@ ub_result ub_solve( void *memory, const ub_scene *scene )
 		push_contacts( w, js, joined_count );
 		for ( int i = 0; i < n; ++i )
 		{
-			motion *m = w->motion + i;
+			velocities *m = w->motion + i;
 			if ( !bodies[i].active || ( bodies[i].flags & UB_STATIC ) ) continue;
 			float speed = b2Length( m->v );
 			if ( speed > MAX_SPEED ) m->v = b2MulSV( MAX_SPEED / speed, m->v );
@@ -3096,8 +3141,8 @@ ub_result ub_solve( void *memory, const ub_scene *scene )
 	}
 	for ( int i = 0; i < n; ++i )
 	{
-		body *b = bodies + i;
-		motion *m = w->motion + i;
+		mover *b = bodies + i;
+		velocities *m = w->motion + i;
 		b->toi = false;
 		if ( !b->moves || asleep( b ) || b->item_count == 0 ) continue;
 		float speed = b2Length( m->v ) + b2AbsFloat( m->w ) * b->max_extent;
@@ -3129,7 +3174,7 @@ ub_result ub_solve( void *memory, const ub_scene *scene )
 			a = j->a;
 			b = j->b;
 		}
-		body *ba = bodies + a, *bb = bodies + b;
+		mover *ba = bodies + a, *bb = bodies + b;
 		if ( ba->moves && bb->moves ) join_islands( bodies, a, b );
 		/* Riding something that is moving keeps you awake. */
 		else if ( ba->moves && bb->active ) ba->sleep_time = 0;
@@ -3147,10 +3192,10 @@ ub_result ub_solve( void *memory, const ub_scene *scene )
 	int awake = 0;
 	for ( int i = 0; i < n; ++i )
 	{
-		body *b = bodies + i;
-		motion *m = w->motion + i;
+		mover *b = bodies + i;
+		velocities *m = w->motion + i;
 		old_body *o = keep + i;
-		memset( o, 0, sizeof *o );
+		UB_MEMSET( o, 0, sizeof *o );
 		int root = find_root( bodies, i );
 		bool was_asleep = asleep( b );
 		if ( b->moves && ( was_asleep || bodies[root].sleep_time >= TIME_TO_SLEEP ) ) b->island = (u32)root + 1;
@@ -3162,8 +3207,8 @@ ub_result ub_solve( void *memory, const ub_scene *scene )
 		o->island = b->island;
 		o->sleep_time = b->sleep_time;
 		o->toi = b->toi;
-		memcpy( o->pos, b->in_pos, sizeof o->pos );
-		memcpy( o->vel, b->in_vel, sizeof o->vel );
+		UB_MEMCPY( o->pos, b->in_pos, sizeof o->pos );
+		UB_MEMCPY( o->vel, b->in_vel, sizeof o->vel );
 		o->angle = b->in_angle;
 		o->spin = b->in_spin;
 		if ( ( b->flags & UB_STATIC ) || !b->active || was_asleep ) continue;
@@ -3179,7 +3224,7 @@ ub_result ub_solve( void *memory, const ub_scene *scene )
 		write2( in->position, b->index, o->pos[0], o->pos[1] );
 		if ( in->angle.at && m->dq.s != 0 )
 		{
-			o->angle += atan2f( m->dq.s, m->dq.c );
+			o->angle += UB_ATAN2F( m->dq.s, m->dq.c );
 			write1( in->angle, b->index, o->angle );
 		}
 		if ( !b->moves ) continue; /* a kinematic body's velocity is yours */
@@ -3198,13 +3243,13 @@ ub_result ub_solve( void *memory, const ub_scene *scene )
 	{
 		jointed *j = w->joints + i;
 		old_joint *o = keep_joints + i;
-		memset( o, 0, sizeof *o );
+		UB_MEMSET( o, 0, sizeof *o );
 		o->a = j->j->a;
 		o->b = j->j->b;
 		o->kind = (u32)j->j->kind;
 		o->key = j->j->key;
 		o->hash = j->hash;
-		memcpy( o->impulse, j->imp, sizeof o->impulse );
+		UB_MEMCPY( o->impulse, j->imp, sizeof o->impulse );
 		if ( !asleep( bodies + j->a ) || !asleep( bodies + j->b ) ) report_joint( w, j );
 	}
 	ub_contact *keep_contacts = TAKE( &mem, ub_contact, w->contact_count );
@@ -3249,7 +3294,7 @@ ub_result ub_solve( void *memory, const ub_scene *scene )
 	for ( int i = 0; i < 3; ++i ) /* w is overwritten here */
 	{
 		offsets[i] = at;
-		memmove( base + at, from[i], sizes[i] );
+		UB_MEMMOVE( base + at, from[i], sizes[i] );
 		at += ( sizes[i] + 15 ) & ~(size_t)15;
 	}
 	head->bodies = offsets[0];

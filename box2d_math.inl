@@ -244,14 +244,14 @@ static b2Vec2 b2Max( b2Vec2 a, b2Vec2 b )
 
 static float b2Length( b2Vec2 v )
 {
-	return sqrtf( v.x * v.x + v.y * v.y );
+	return UB_SQRTF( v.x * v.x + v.y * v.y );
 }
 
 static float b2Distance( b2Vec2 a, b2Vec2 b )
 {
 	float dx = b.x - a.x;
 	float dy = b.y - a.y;
-	return sqrtf( dx * dx + dy * dy );
+	return UB_SQRTF( dx * dx + dy * dy );
 }
 
 static b2Vec2 b2Normalize( b2Vec2 a )
@@ -259,7 +259,7 @@ static b2Vec2 b2Normalize( b2Vec2 a )
 	float lengthSquared = a.x * a.x + a.y * a.y;
 	if ( lengthSquared > 1000.0f * FLT_MIN )
 	{
-		float s = 1.0f / sqrtf( lengthSquared );
+		float s = 1.0f / UB_SQRTF( lengthSquared );
 		b2Vec2 u = { s * a.x, s * a.y };
 		return u;
 	}
@@ -277,7 +277,7 @@ static b2Vec2 b2GetLengthAndNormalize( float* length, b2Vec2 a )
 	float lengthSquared = a.x * a.x + a.y * a.y;
 	if ( lengthSquared > 1000.0f * FLT_MIN )
 	{
-		*length = sqrtf( lengthSquared );
+		*length = UB_SQRTF( lengthSquared );
 		float s = 1.0f / *length;
 		b2Vec2 u = { s * a.x, s * a.y };
 		return u;
@@ -289,7 +289,7 @@ static b2Vec2 b2GetLengthAndNormalize( float* length, b2Vec2 a )
 
 static b2Rot b2NormalizeRot( b2Rot q )
 {
-	float mag = sqrtf( q.s * q.s + q.c * q.c );
+	float mag = UB_SQRTF( q.s * q.s + q.c * q.c );
 	float invMag = mag > 0.0f ? 1.0f / mag : 0.0f;
 	b2Rot qn = { q.c * invMag, q.s * invMag };
 	return qn;
@@ -302,7 +302,7 @@ static b2Rot b2IntegrateRotation( b2Rot q1, float deltaAngle )
 	// c2 = c1 - omega * h * s1
 	// s2 = s1 + omega * h * c1
 	b2Rot q2 = { q1.c - deltaAngle * q1.s, q1.s + deltaAngle * q1.c };
-	float mag = sqrtf( q2.s * q2.s + q2.c * q2.c );
+	float mag = UB_SQRTF( q2.s * q2.s + q2.c * q2.c );
 	float invMag = mag > 0.0f ? 1.0f / mag : 0.0f;
 	b2Rot qn = { q2.c * invMag, q2.s * invMag };
 	return qn;
@@ -334,7 +334,7 @@ static b2Rot b2NLerp( b2Rot q1, b2Rot q2, float t )
 		omt * q1.s + t * q2.s,
 	};
 
-	float mag = sqrtf( q.s * q.s + q.c * q.c );
+	float mag = UB_SQRTF( q.s * q.s + q.c * q.c );
 	float invMag = mag > 0.0f ? 1.0f / mag : 0.0f;
 	b2Rot qn = { q.c * invMag, q.s * invMag };
 	return qn;
@@ -2420,7 +2420,7 @@ static b2CastOutput b2CastRayCircle( const b2Circle* shape, const b2RayCastInput
 	}
 
 	// Pythagoras
-	float h = sqrtf( rr - cc );
+	float h = UB_SQRTF( rr - cc );
 
 	float fraction = t - h;
 
@@ -3046,7 +3046,7 @@ static b2LocalManifold b2CollideCapsules( const b2Capsule* capsuleA, const b2Cap
 		return manifold;
 	}
 
-	float distance = sqrtf( distanceSquared );
+	float distance = UB_SQRTF( distanceSquared );
 
 	float length1, length2;
 	b2Vec2 u1 = b2GetLengthAndNormalize( &length1, d1 );
@@ -3225,7 +3225,7 @@ static b2LocalManifold b2CollideCapsules( const b2Capsule* capsuleA, const b2Cap
 
 		manifold.normal = normal;
 		manifold.points[0].point = b2Lerp( c1, c2, 0.5f );
-		manifold.points[0].separation = sqrtf( distanceSquared ) - radius;
+		manifold.points[0].separation = UB_SQRTF( distanceSquared ) - radius;
 		manifold.points[0].id = B2_MAKE_ID( i1, i2 );
 		manifold.pointCount = 1;
 	}
@@ -3524,7 +3524,7 @@ static b2LocalManifold b2CollidePolygons( const b2Polygon* polygonA, const b2Pol
 
 		b2SegmentDistanceResult result = b2ComputeSegmentDistance( v11, v12, v21, v22 );
 		B2_ASSERT( result.distanceSquared > 0.0f );
-		float distance = sqrtf( result.distanceSquared );
+		float distance = UB_SQRTF( result.distanceSquared );
 		float separation = distance - radius;
 
 		if ( distance - radius > speculativeDistance )
@@ -3634,7 +3634,7 @@ static b2LocalManifold b2CollidePolygons( const b2Polygon* polygonA, const b2Pol
 			// v11 - v21
 			b2Vec2 normal = b2Sub( v21, v11 );
 			B2_ASSERT( result.distanceSquared > 0.0f );
-			float distance = sqrtf( result.distanceSquared );
+			float distance = UB_SQRTF( result.distanceSquared );
 			if ( distance > B2_SPECULATIVE_DISTANCE + radius )
 			{
 				return manifold;
@@ -3657,7 +3657,7 @@ static b2LocalManifold b2CollidePolygons( const b2Polygon* polygonA, const b2Pol
 			// v11 - v22
 			b2Vec2 normal = b2Sub( v22, v11 );
 			B2_ASSERT( result.distanceSquared > 0.0f );
-			float distance = sqrtf( result.distanceSquared );
+			float distance = UB_SQRTF( result.distanceSquared );
 			if ( distance > B2_SPECULATIVE_DISTANCE + radius )
 			{
 				return manifold;
@@ -3680,7 +3680,7 @@ static b2LocalManifold b2CollidePolygons( const b2Polygon* polygonA, const b2Pol
 			// v12 - v21
 			b2Vec2 normal = b2Sub( v21, v12 );
 			B2_ASSERT( result.distanceSquared > 0.0f );
-			float distance = sqrtf( result.distanceSquared );
+			float distance = UB_SQRTF( result.distanceSquared );
 			if ( distance > B2_SPECULATIVE_DISTANCE + radius )
 			{
 				return manifold;
@@ -3703,7 +3703,7 @@ static b2LocalManifold b2CollidePolygons( const b2Polygon* polygonA, const b2Pol
 			// v12 - v22
 			b2Vec2 normal = b2Sub( v22, v12 );
 			B2_ASSERT( result.distanceSquared > 0.0f );
-			float distance = sqrtf( result.distanceSquared );
+			float distance = UB_SQRTF( result.distanceSquared );
 			if ( distance > B2_SPECULATIVE_DISTANCE + radius )
 			{
 				return manifold;

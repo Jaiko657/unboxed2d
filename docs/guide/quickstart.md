@@ -4,9 +4,10 @@ description: From nothing to a falling stack of crates in one file.
 
 # Quickstart
 
-Copy `unboxed2d.h`, `unboxed2d.c` and `box2d_math.inl` next to this file. Other ways to add the library are in [Install](./install).
+Copy [`single_header/unboxed2d.h`](https://github.com/Jaiko657/unboxed2d/blob/main/single_header/unboxed2d.h) next to this file. Other ways to add the library are in [Install](./install).
 
 ```c
+#define UNBOXED2D_IMPLEMENTATION /* in one file only */
 #include "unboxed2d.h"
 #include <stdio.h>
 
@@ -46,7 +47,7 @@ int main( void )
 ```
 
 ```sh
-cc main.c unboxed2d.c -lm && ./a.out
+cc main.c -lm && ./a.out
 ```
 
 The boxes end up stacked, half a metre above the ground and then a metre apart.

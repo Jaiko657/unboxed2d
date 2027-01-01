@@ -1,3 +1,4 @@
 * text=auto eol=lf
 *.inl linguist-language=C
 box2d_math.inl linguist-generated
+single_header/unboxed2d.h linguist-generated

@@ -2,6 +2,14 @@
 
 Versions follow [Semantic Versioning](https://semver.org). Before 1.0 the API may change in any minor version, and each change is listed here.
 
+## 0.4.0
+
+- The whole library in one file, `single_header/unboxed2d.h`. Define `UNBOXED2D_IMPLEMENTATION` in one `.c` file before including it. The three files still work as before.
+- Every standard library call can be replaced: `UB_SQRTF`, `UB_SINF`, `UB_COSF`, `UB_ATAN2F`, `UB_MEMCPY`, `UB_MEMMOVE`, `UB_MEMSET` and `UB_MEMCMP`.
+- Bad values are still noticed when compiled with `-ffast-math`.
+
+The API has not changed.
+
 ## 0.3.0
 
 - New `UB_FIELD_XY( array, x, y )` names both halves of a pair, so they can be anywhere in your struct.

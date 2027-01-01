@@ -20,9 +20,16 @@ There is no create, no destroy and no copy to keep in sync. A body exists becaus
 
 ## Add it to a game
 
-Copy `unboxed2d.h`, `unboxed2d.c` and `box2d_math.inl`, and compile `unboxed2d.c`. It is C99, never allocates, has no globals, and can be linked next to Box2D. It needs `memcpy` and friends, and `sinf`, `cosf`, `atan2f`, `sqrtf`, `remainderf`.
+Copy [`single_header/unboxed2d.h`](single_header/unboxed2d.h). In exactly one `.c` file, write this. Everywhere else, just include it.
 
-With CMake, use `FetchContent` and link `unboxed2d::unboxed2d`. See [Install](docs/guide/install.md).
+```c
+#define UNBOXED2D_IMPLEMENTATION
+#include "unboxed2d.h"
+```
+
+It is C99, never allocates, has no globals, and can be linked next to Box2D. It uses `memcpy` and friends, and `sinf`, `cosf`, `atan2f` and `sqrtf`, all of which you can replace with your own.
+
+If you would rather compile it separately, take `unboxed2d.h`, `unboxed2d.c` and `box2d_math.inl` instead. With CMake, use `FetchContent` and link `unboxed2d::unboxed2d`. See [Install](docs/guide/install.md).
 
 ## Documentation
 

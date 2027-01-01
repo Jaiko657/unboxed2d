@@ -15,6 +15,7 @@ The library is one header with its manual inside, so the shortest route is to po
 
 ```md
 Physics uses Unboxed2D (unboxed2d.h, documented in its comments).
+- If it is the single-header version, exactly one .c file defines UNBOXED2D_IMPLEMENTATION before including it. Do not edit it.
 - There is no world. Do not write create, destroy or sync code. Bodies are our own arrays, passed as streams with UB_FIELD_XY, UB_FIELD, UB_ARRAY, UB_XY or UB_ALL. Numbers in them are 32-bit floats, or all doubles if UB_DOUBLE is defined for the whole build.
 - Fill a ub_scene and call ub_step( memory, size, &scene, dt ) once per fixed tick. Always check status, and print problem if it is set.
 - Writing a position teleports. Move kinematic platforms with ub_velocity_to.
