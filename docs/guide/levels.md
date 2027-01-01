@@ -36,7 +36,7 @@ ub_shape rope = ub_box( ( ub_vec2 ){ 5, 3 }, ( ub_vec2 ){ 2, 0.1f } );
 rope.surface.one_way = ( ub_vec2 ){ 0, 1 }; /* y up. With y down use 0, -1 */
 ```
 
-You can jump up through it and stand on top. To drop through, set `UB_DROP` in the body's flags for one step.
+You can jump up through it and stand on top. If you build a bridge from tiles of slightly different heights, give the character a [`step_up`](./characters#small-ledges), or it falls through where the next tile is higher. To drop through, set `UB_DROP` in the body's flags for one step.
 
 ```c
 int down_pressed = 1;

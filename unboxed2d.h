@@ -46,7 +46,7 @@
 extern "C" {
 #endif
 
-#define UB_VERSION "0.4.0"
+#define UB_VERSION "0.4.1"
 
 #ifndef UB_API
 #define UB_API
@@ -263,7 +263,8 @@ typedef struct ub_bodies {
 	ub_stream spin_drag;     /* number */
 	ub_stream step_up;       /* number. While it stands on something, walls and
 	                            still bodies up to this high do not stop it. It
-	                            climbs them. Up is against gravity. Default 0 */
+	                            climbs them, one-way ones too. Up is against
+	                            gravity. Default 0 */
 } ub_bodies;
 
 /* An extra shape on a body, for bodies made of several. */

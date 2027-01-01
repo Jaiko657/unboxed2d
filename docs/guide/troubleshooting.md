@@ -13,6 +13,7 @@ Check `status`, and print `problem` whenever it is set.
 | "undefined reference to `ub_step_double`" | `UB_DOUBLE` is defined for your game but not for `unboxed2d.c` |
 | One thing is frozen and others pass through it | It was skipped. See `skipped_bodies` and `problem` |
 | A character stops at tiny ledges | Give it a `step_up` |
+| A character falls through a rope where the next piece is a little higher | Give it a `step_up` |
 | Things never turn over | No `angle` or `spin` stream |
 | Everything slides like ice | A `surface` that was zeroed. Start from `ub_surface_default()` |
 | Things move in slow motion, or stacks look soft | `units_per_meter` is not set and your units are pixels |

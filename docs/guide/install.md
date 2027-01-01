@@ -35,7 +35,7 @@ Use one way or the other, not both.
 include(FetchContent)
 FetchContent_Declare(unboxed2d
   GIT_REPOSITORY https://github.com/Jaiko657/unboxed2d.git
-  GIT_TAG v0.4.0)
+  GIT_TAG v0.4.1)
 FetchContent_MakeAvailable(unboxed2d)
 target_link_libraries(game PRIVATE unboxed2d::unboxed2d)
 ```
