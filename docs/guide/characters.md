@@ -34,6 +34,8 @@ scene.bodies.step_up = UB_ALL( &step_up ); /* or a stream, one for each body */
 
 It works on the level, static bodies and platforms, while the character is standing on something. A wall built from small tiles is still a wall, and it does not step up where there is no room.
 
+Ropes and one-way platforms are climbed as well, if their top is no higher than that above its feet. Jumping up through one and `UB_DROP` work as before.
+
 ### On the ground?
 
 Find out whether it is on the ground from the [contacts](./contacts#whose-contact-is-it).

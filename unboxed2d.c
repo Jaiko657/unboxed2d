@@ -1662,7 +1662,8 @@ static bool one_way_solid( work *w, ub_contact *c, const item *s, int bs, const 
 	float thickness = top_along( &o->hull, ob->xf, up ) + top_along( &o->hull, ob->xf, b2Neg( up ) );
 	bool was_solid = ( c->state & ONE_WAY_SOLID ) != 0, dropped = ( c->state & ONE_WAY_DROPPED ) != 0;
 	if ( ob->flags & UB_DROP ) dropped = true;
-	else if ( depth < -4 * SLOP || depth > 4 * SLOP ) dropped = false; /* clear of it, above or below */
+	else if ( depth < -4 * SLOP || depth > 4 * SLOP + b2MaxFloat( ob->step_up, 0 ) )
+		dropped = false; /* clear of it above, or too far below to step back up */
 	bool solid = !dropped && ( depth <= 2 * SLOP || ( was_solid && depth < 0.5f * thickness ) );
 	c->state = ONE_WAY | ( solid ? ONE_WAY_SOLID : 0u ) | ( dropped ? ONE_WAY_DROPPED : 0u );
 	return solid;
@@ -1706,21 +1707,31 @@ static bool fits( const work *w, const mover *b, b2Vec2 by )
 }
 
 /* A side that is low enough to step on is treated as a floor we have sunk into,
-   so the solver lifts the body over it and leaves its speed alone. */
-static bool climb( const work *w, ub_contact *c, const item *ia, const item *ib )
+   so the solver lifts the body over it and leaves its speed alone. The same
+   goes for a one-way surface whose top is a little above our feet. */
+static bool climb( const work *w, ub_contact *c, const item *ia, const item *ib, bool climbing )
 {
 	const mover *a = w->g.bodies + c->body_a, *b = w->g.bodies + c->body_b;
 	bool first = a->moves && !b->moves; /* a is the one climbing */
 	if ( !first && ( a->moves || !b->moves ) ) return false;
 	const mover *me = first ? a : b, *ledge = first ? b : a;
 	const item *mine = first ? ia : ib, *it = first ? ib : ia;
-	if ( !( me->step_up > 0 ) || !me->grounded || !( me->gravity_scale > 0 ) || one_way_pair( it ) ) return false;
+	if ( !( me->step_up > 0 ) || !me->grounded || !( me->gravity_scale > 0 ) ) return false;
 	b2Vec2 up = b2Neg( b2Normalize( w->gravity ) );
 	b2Vec2 out = first ? b2Neg( V( c->normal, 1 ) ) : V( c->normal, 1 );
 	float lean = b2Dot( out, up );
-	if ( lean > 0.999f || lean < -0.1f ) return false; /* a floor, or an overhang */
-	if ( lean > 0.7f && it->hull.count < 3 ) return false;
-	if ( lean > 0.1f ) /* a slope is walked up as it is. The corner of a step is not */
+	bool one_way = one_way_pair( it );
+	if ( one_way )
+	{
+		/* Only its top counts, so once we are on our way up, how the shapes
+		   happen to overlap does not. */
+		b2Vec2 top = b2RotateVector( ledge->xf.q, V( it->surface.one_way, 1 ) );
+		if ( ( c->state & ONE_WAY_DROPPED ) || b2Dot( top, up ) < 0.7f || ( lean < -0.1f && !climbing ) ) return false;
+		up = top;
+	}
+	else if ( lean > 0.999f || lean < -0.1f ) return false; /* a floor, or an overhang */
+	else if ( lean > 0.7f && it->hull.count < 3 ) return false;
+	else if ( lean > 0.1f ) /* a slope is walked up as it is. The corner of a step is not */
 	{
 		b2Vec2 local = b2InvRotateVector( ledge->xf.q, out );
 		for ( int i = 0; i < it->hull.count && it->hull.count >= 3; ++i )
@@ -1728,7 +1739,7 @@ static bool climb( const work *w, ub_contact *c, const item *ia, const item *ib 
 	}
 	float height = one_way_depth( it, ledge->xf, &mine->hull, me->xf, up );
 	if ( height < -SLOP || height > me->step_up + 0.5f * SLOP ) return false;
-	b2Vec2 in = b2MulSV( -( b2MaxFloat( c->points[0].gap, 0 ) + 2 * SLOP ), out );
+	b2Vec2 in = b2MulSV( one_way ? 0 : -( b2MaxFloat( c->points[0].gap, 0 ) + 2 * SLOP ), out );
 	if ( !fits( w, me, b2MulAdd( in, height + SLOP, up ) ) ) return false;
 
 	b2Vec2 p = b2Add( a->center, V( c->points[0].arm_a, 1 ) );
@@ -1767,21 +1778,23 @@ static void touch_pair( work *w, ub_contact *c )
 		c->state = old->state & ~(u32)CLIMBING;
 	}
 
-	bool solid = true;
+	bool climbing = old && old->points[0].id == 0xffff;
+	bool solid = true, step = false; /* step: only there for a body that can step onto it */
 	if ( !trigger )
 	{
 		if ( one_way_pair( ia ) ) solid = one_way_solid( w, c, ia, c->body_a, ib, c->body_b );
 		else if ( one_way_pair( ib ) ) solid = one_way_solid( w, c, ib, c->body_b, ia, c->body_a );
+		step = !solid && ( a->step_up > 0 || b->step_up > 0 );
 	}
 
 	touch t;
 	UB_MEMSET( &t, 0, sizeof t );
-	if ( solid ) t = collide_shapes( ia, a->xf, ib, b->xf );
+	if ( solid || step ) t = collide_shapes( ia, a->xf, ib, b->xf );
 	if ( t.count > 0 && ( c->state & ONE_WAY_SOLID ) )
 	{
 		b2Vec2 up = one_way_pair( ia ) ? b2RotateVector( a->xf.q, V( ia->surface.one_way, 1 ) )
 		                          : b2Neg( b2RotateVector( b->xf.q, V( ib->surface.one_way, 1 ) ) );
-		if ( b2Dot( t.normal, up ) < 0.1f ) t.count = 0; /* only its side */
+		if ( b2Dot( t.normal, up ) < 0.1f ) step = true; /* only its side */
 	}
 	if ( trigger )
 	{
@@ -1814,11 +1827,16 @@ static void touch_pair( work *w, ub_contact *c )
 		if ( side_is_hidden( w, c, a->center ) ) c->count = 0;
 		else flatten_seam( w, c, a->center );
 	}
-	if ( c->count > 0 && !trigger && climb( w, c, ia, ib ) && old && old->points[0].id == 0xffff )
+	if ( c->count > 0 && !trigger && climb( w, c, ia, ib, climbing ) )
 	{
-		c->points[0].warm_normal = old->points[0].warm_normal;
-		c->points[0].warm_tangent = old->points[0].warm_tangent;
+		c->state &= ~(u32)ONE_WAY_SOLID; /* not yet */
+		if ( climbing )
+		{
+			c->points[0].warm_normal = old->points[0].warm_normal;
+			c->points[0].warm_tangent = old->points[0].warm_tangent;
+		}
 	}
+	else if ( step ) c->count = 0;
 	/* A little overlap is allowed before the soft contact settles, so counting
 	   the last couple of centimetres as touching avoids flicker. */
 	if ( c->count > 0 )

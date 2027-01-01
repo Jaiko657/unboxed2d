@@ -1332,6 +1332,146 @@ static void stepping_up( void )
 	sim_free( s );
 }
 
+static Thing *walker( Sim *s, float *step_up, int kind, float x, float y )
+{
+	s->scene.bodies.step_up = UB_ALL( step_up );
+	Thing *t = add( s, x, y + 0.5f, 0.4f, 0.5f );
+	t->flags = UB_FIXED_ROTATION | UB_NEVER_SLEEP;
+	t->surface.friction = 0;
+	if ( kind == 1 ) t->half = v2( 0.35f, 0.45f ), t->radius = 0.05f;
+	if ( kind == 2 ) t->half = v2( 0, 0 ), t->radius = 0.5f;
+	return t;
+}
+
+static void rope( Sim *s, ub_shape shape )
+{
+	wall( s, shape )->one_way = v2( 0, 1 );
+}
+
+static void stepping_up_ropes( void )
+{
+	float step_up = 0.3f;
+	/* From one rope to the next, which is higher, thick or thin or a line. */
+	for ( int kind = 0; kind < 3; ++kind )
+		for ( float speed = 1; speed < 14; speed *= 2 )
+			for ( float rise = 0.002f; rise < 0.31f; rise = rise * 1.7f + 0.004f )
+				for ( int shape = 0; shape < 4; ++shape )
+				{
+					Sim *s = sim_new();
+					float thick[3] = { 0.5f, 0.1f, 0.02f };
+					if ( shape < 3 )
+					{
+						rope( s, ub_box( v2( -4, -thick[shape] ), v2( 6, thick[shape] ) ) );
+						rope( s, ub_box( v2( 22, rise - thick[shape] ), v2( 20, thick[shape] ) ) );
+					}
+					else
+					{
+						rope( s, ub_line( v2( -10, 0 ), v2( 2, 0 ) ) );
+						rope( s, ub_line( v2( 2, rise ), v2( 42, rise ) ) );
+					}
+					Thing *t = walker( s, &step_up, kind, 0, 0 );
+					step( s, 5 );
+					int ticks = (int)( 5 / speed * 60 );
+					float x = walk_right( s, t, speed, ticks );
+					CHECK( fabsf( t->pos.y - 0.5f - rise ) < 0.02f && x > 0.9f * speed * (float)ticks / 60 && fabsf( t->vel.y ) < 0.2f,
+					       "kind %d speed %g rise %g shape %d: at %f %f, rising at %f", kind, speed, rise, shape, x, t->pos.y, t->vel.y );
+					/* And back down again. */
+					walk_right( s, t, -speed, (int)( 7 / speed * 60 ) );
+					CHECK( fabsf( t->pos.y - 0.5f ) < 0.02f, "kind %d speed %g rise %g shape %d: y %f going back", kind, speed, rise, shape, t->pos.y );
+					sim_free( s );
+				}
+
+	/* A bridge drawn a tile at a time, in pixels with y down, both ways. */
+	Sim *s = sim_new();
+	float pixels = 8;
+	s->scene.units_per_meter = 32;
+	s->scene.gravity = v2( 0, 900 );
+	int up_down[8] = { 0, 1, 3, 2, 5, 9, 8, 3 };
+	for ( int i = 0; i < 60; ++i ) wall( s, ub_box( v2( 16 * (float)i, 4 - (float)up_down[i % 8] ), v2( 8, 4 ) ) )->one_way = v2( 0, -1 );
+	Thing *t = walker( s, &pixels, 0, 20, 0 );
+	t->half = v2( 6, 15 );
+	t->pos.y = -19;
+	step( s, 20 );
+	for ( int i = 0; i < 1200; ++i )
+	{
+		t->vel.x = i < 600 ? 80 : -80;
+		step( s, 1 );
+		CHECK( t->pos.y < -14 && t->pos.y > -26, "step %d: fell off the bridge at %f %f", i, t->pos.x, t->pos.y );
+		if ( failures > 20 ) break;
+	}
+	sim_free( s );
+
+	/* Too high, no step_up, in the air, or from below: it goes through. */
+	for ( int kind = 0; kind < 3; ++kind )
+	{
+		s = sim_new();
+		wall( s, ub_box( v2( 0, -1 ), v2( 50, 1 ) ) );
+		float none = 0;
+		rope( s, ub_box( v2( 12, kind == 1 ? 0.1f : 0.3f ), v2( 10, 0.1f ) ) ); /* top at 0.2 or 0.4 */
+		t = walker( s, kind == 1 ? &none : &step_up, 0, 0, 0 );
+		if ( kind == 2 ) s->level[1] = ub_box( v2( 0, 1.5f ), v2( 10, 0.1f ) ), s->level[1].surface.one_way = v2( 0, 1 );
+		step( s, 5 );
+		if ( kind == 2 )
+		{
+			t->vel.y = 9;
+			for ( int i = 0; i < 20; ++i )
+			{
+				float was = t->vel.y;
+				step( s, 1 );
+				CHECK( fabsf( was - t->vel.y - 10 * DT ) < 1e-3f, "something touched it on the way up" );
+			}
+			step( s, 120 );
+			CHECK( fabsf( t->pos.y - 2.1f ) < 0.02f, "did not land on the rope, y %f", t->pos.y );
+		}
+		else
+		{
+			float x = walk_right( s, t, 3, 120 );
+			CHECK( x > 5.5f && fabsf( t->pos.y - 0.5f ) < 0.02f, "kind %d: %f %f", kind, x, t->pos.y );
+		}
+		sim_free( s );
+	}
+
+	/* Dropping through a rope that hangs a step above the floor stays down, until
+	   it has walked out and back in. */
+	s = sim_new();
+	wall( s, ub_box( v2( 0, -1 ), v2( 50, 1 ) ) );
+	rope( s, ub_box( v2( 0, 0.15f ), v2( 2, 0.05f ) ) ); /* top at 0.2 */
+	t = walker( s, &step_up, 0, 0, 0.2f );
+	step( s, 30 );
+	CHECK( fabsf( t->pos.y - 0.7f ) < 0.02f, "not on the rope, y %f", t->pos.y );
+	t->flags |= UB_DROP;
+	step( s, 1 );
+	t->flags &= ~(uint32_t)UB_DROP;
+	step( s, 60 );
+	CHECK( fabsf( t->pos.y - 0.5f ) < 0.02f, "did not stay down, y %f", t->pos.y );
+	walk_right( s, t, 3, 70 );
+	CHECK( fabsf( t->pos.y - 0.5f ) < 0.02f, "y %f", t->pos.y );
+	walk_right( s, t, -3, 60 );
+	CHECK( fabsf( t->pos.y - 0.7f ) < 0.02f, "did not step back onto the rope, y %f", t->pos.y );
+	/* Holding drop walks under it. */
+	t->pos = v2( -4, 0.5f );
+	t->flags |= UB_DROP;
+	float x = walk_right( s, t, 3, 80 );
+	CHECK( x > -0.5f && fabsf( t->pos.y - 0.5f ) < 0.02f, "stepped up while dropping: %f %f", x, t->pos.y );
+	sim_free( s );
+
+	/* A rope that is a body: one that never moves, and one that is carried along. */
+	for ( int moving = 0; moving < 2; ++moving )
+	{
+		s = sim_new();
+		wall( s, ub_box( v2( 0, -1 ), v2( 50, 1 ) ) );
+		t = walker( s, &step_up, 0, 0, 0 );
+		Thing *board = add( s, 5, 0.1f, 3, 0.1f );
+		board->flags = moving ? UB_KINEMATIC : UB_STATIC;
+		board->surface.one_way = v2( 0, 1 );
+		board->vel.x = moving ? -1.0f : 0;
+		step( s, 5 );
+		walk_right( s, t, 3, 90 );
+		CHECK( fabsf( t->pos.y - 0.7f ) < 0.02f, "moving %d: not on the board, y %f", moving, t->pos.y );
+		sim_free( s );
+	}
+}
+
 static void editing_the_level( void )
 {
 	for ( int prebuilt = 0; prebuilt < 2; ++prebuilt )
@@ -1516,6 +1656,7 @@ int main( int argc, char **argv )
 	RUN( only_the_right_types );
 	RUN( bad_bodies_are_left_out );
 	RUN( stepping_up );
+	RUN( stepping_up_ropes );
 	RUN( editing_the_level );
 	RUN( random_scenes_survive );
 	printf( "%d checks, %d failed\n", checks, failures );

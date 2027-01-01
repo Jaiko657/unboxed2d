@@ -2,6 +2,11 @@
 
 Versions follow [Semantic Versioning](https://semver.org). Before 1.0 the API may change in any minor version, and each change is listed here.
 
+## 0.4.1
+
+- Fixed: `step_up` did not work on one-way surfaces, so a body walking along a rope or bridge fell through where the next piece was slightly higher ([#1](https://github.com/Jaiko657/unboxed2d/issues/1)).
+- A body with a `step_up` that drops through a rope just above the floor stays down, rather than stepping straight back up.
+
 ## 0.4.0
 
 - The whole library in one file, `single_header/unboxed2d.h`. Define `UNBOXED2D_IMPLEMENTATION` in one `.c` file before including it. The three files still work as before.
