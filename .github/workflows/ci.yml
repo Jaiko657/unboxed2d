@@ -32,6 +32,8 @@ jobs:
           int main() { ub_vec2 p[2] = {}; ub_scene s = {}; s.bodies.position = UB_ARRAY( p ); return ub_step( 0, 0, &s, 1 ).status == UB_OK; }' > /tmp/header.cpp
           g++ -std=c++11 -pedantic -Wall -Werror -I. /tmp/header.cpp /tmp/unboxed2d.o -o /tmp/header && /tmp/header
       - run: make test CC=${{ matrix.cc }}
+      - name: The single header is up to date and works
+        run: CC=${{ matrix.cc }} CXX=${{ matrix.cc == 'gcc' && 'g++' || 'clang++' }} tests/single_header.sh
 
   sanitizers:
     name: Address and undefined behaviour sanitizers

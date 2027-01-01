@@ -30,4 +30,4 @@ jobs:
       - name: Publish
         env:
           GH_TOKEN: ${{ github.token }}
-        run: gh release create "$tag" --target "$GITHUB_SHA" build/release/*.zip --title "Unboxed2D $tag" --notes-file build/release/notes.md
+        run: gh release create "$tag" --target "$GITHUB_SHA" single_header/unboxed2d.h build/release/*.zip --title "Unboxed2D $tag" --notes-file build/release/notes.md

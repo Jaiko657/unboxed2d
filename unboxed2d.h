@@ -46,7 +46,7 @@
 extern "C" {
 #endif
 
-#define UB_VERSION "0.3.0"
+#define UB_VERSION "0.4.0"
 
 #ifndef UB_API
 #define UB_API

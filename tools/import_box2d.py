@@ -5,7 +5,7 @@
 
 Only pure functions are taken: vector maths, hulls, mass, manifolds, ray casts,
 distance and time of impact. None of them touch a Box2D world. The code is not
-edited, only made file-local, so upstream fixes can be pulled by re-running this.
+edited, only made file-local and its library calls replaceable, so upstream fixes can be pulled by re-running this.
 """
 import re, subprocess, sys
 
@@ -98,4 +98,6 @@ for f in """b2MakeCapsule b2CollideCircles b2CollideCapsuleAndCircle b2CollidePo
 b2CollidePolygons b2CollideChainSegmentAndCircle b2ClipSegments""".split(): out.append(grab(man, f, "fn"))
 a = man.index("enum b2NormalType"); b = man.index("static enum b2NormalType b2ClassifyNormal"); out.append(man[a:b])
 for f in "b2ClassifyNormal b2CollideChainSegmentAndPolygon".split(): out.append(grab(man, f, "fn"))
-sys.stdout.write("\n".join(s.rstrip() + "\n" for s in out))
+text = "\n".join(s.rstrip() + "\n" for s in out)
+text = re.sub(r"\b(sqrtf|memcpy|memset)\(", lambda m: f"UB_{m.group(1).upper()}(", text)  # replaceable, see unboxed2d.c
+sys.stdout.write(text)
